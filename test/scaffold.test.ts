@@ -5,7 +5,7 @@ import { join, resolve } from "node:path"
 import { tmpdir } from "node:os"
 import { blueprint } from "../gui/blueprint.ts"
 import { adapter } from "../gui/adapter.ts"
-import type { Blueprint, Teammate } from "../gui/core/types.ts"
+import type { Adapter, Blueprint, Teammate } from "../gui/core/types.ts"
 import { check, files, manifest } from "../scripts/check-rules.ts"
 import { scaffold, syncCore } from "../scripts/scaffold.ts"
 import { syncCamp } from "../scripts/sync-camp.ts"
@@ -100,6 +100,117 @@ test("mount registers a panel, commands and an optional teammate and isolates ma
     dispose()
     expect(events.at(-1)).toBe("handle")
     expect(JSON.stringify(events)).not.toContain("A private draft")
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "task", previous)
+    else Reflect.deleteProperty(globalThis, "task")
+    mock.restore()
+  }
+})
+
+test("the full message and rules scroll separately from the editor and stale confirmations cannot submit", async () => {
+  const ui = new Proxy({}, { get: (_, name) => (...args: unknown[]) => ({ name, args }) })
+  mock.module("@opencode/plugin", () => ({ default: { defineWindow: (setup: unknown) => setup } }))
+  mock.module("@opencode/ui", () => ({ default: ui }))
+  const { mountPlugin } = await import("../gui/core/runtime.ts")
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "task")
+  Object.defineProperty(globalThis, "task", { configurable: true, value: {} })
+  try {
+    let panel!: PanelSpec
+    let dispose!: () => void
+    let visible = true
+    const saved = new Map<string, string>()
+    const sent: string[] = []
+    const message = "Line 1\n" + "Long message. ".repeat(2600) + "\nFinal line"
+    const notice = "Community rules\n" + "Guideline\n".repeat(150)
+    const spec = { ...blueprint, teammate: undefined, requiredTools: [] }
+    const services: Record<string, unknown> = {
+      Sessions: { Routed: () => ({ id: "session", serverId: "local", directory: "/one" }), RoutedChanged: { Connect() {} } },
+      Server: { IsLocal: () => true },
+      Layout: { PanelState: () => visible ? "visible" : "closed" },
+      Workspace: {
+        StatAsync: async (path: string) => ({ exists: saved.has(path) }),
+        ReadFileAsync: async (path: string) => ({ text: saved.get(path) }),
+        WriteFileAsync: async (path: string, text: string) => { saved.set(path, text); return { ok: true } },
+      },
+      Secrets: { Available: () => true, GetAsync: async () => JSON.stringify({
+        resource: "https://app.makesmores.com/api/v1/mcp", workspace: "11111111-2222-3333-4444-555555555555",
+        client: "sample", access: "sample", refresh: "sample", scopes: spec.scopes,
+      }) },
+      Http: { FetchAsync: async (request: HttpRequest) => {
+        expect(request.json.method).toBe("tools/list")
+        return { status: 200, json: { id: request.json.id, jsonrpc: "2.0", result: { tools: [] } } }
+      } },
+    }
+    const ctx = {
+      GetService: (name: string) => services[name], CreateSignal: () => ({ Fire() {}, Version() {} }),
+      CreateEditor() {
+        let value = ""
+        let changed = () => {}
+        return { Text: () => value, SetText(text: string) { value = text; changed() },
+          Changed: { Connect(f: () => void) { changed = f } }, KeyPressed: { Connect() {} } }
+      },
+      AddPanel: (value: PanelSpec) => { panel = value }, AddCommand() {}, AddSlot() {},
+      Disposing: { Connect: (f: () => void) => { dispose = f } },
+    } as unknown as WindowContext
+    const channel: Adapter = {
+      ...adapter,
+      async discover() { return [{ id: "target", title: "Recipient", fields: {}, context: "", timestamp: 10 }] },
+      async validate() { return { notice } },
+      preview: row => `${row.title}\n\n${row.body}`,
+      async dispatch(_api, row) {
+        sent.push(row.approval!.preview)
+        return { state: "sent", receiptId: "confirmed" }
+      },
+    }
+    const setup = mountPlugin(spec, channel) as unknown as (ctx: WindowContext) => void
+    setup(ctx)
+    const settle = () => new Promise<void>(resolve => setImmediate(resolve))
+    function render() {
+      const actions = new Map<string, () => void>()
+      const texts: string[] = []
+      let editor!: Editor
+      let scroll = false
+      JSON.stringify(panel.render!({ dark: false } as View, {} as PanelProps), (_, v) => {
+        if (v?.key && v.onPress && !v.disabled) actions.set(v.key, v.onPress)
+        if (v?.name === "text") texts.push(v.args[0])
+        if (v?.key === "review") scroll = v.scrollY
+        if (v?.key === "target" && v.editor) editor = v.editor
+        return v
+      })
+      return { actions, editor, texts, scroll }
+    }
+    async function press(key: string) {
+      render().actions.get(key)!()
+      await settle()
+    }
+    await settle()
+    await press("tick")
+    await press("target")
+    render().editor.SetText(message)
+    await settle()
+    await press("send")
+    const first = render()
+    expect(first.scroll).toBe(true)
+    expect(first.texts).toContain(notice)
+    expect(first.texts).toContain(`Recipient\n\n${message}`)
+    expect(first.editor).toBeUndefined()
+    panel.onClose!({} as PanelProps)
+    await settle()
+    await press("send")
+    first.actions.get("confirm")!()
+    await press("cancel")
+    await press("send")
+    visible = false
+    await press("confirm")
+    expect(sent).toEqual([])
+    visible = true
+    await press("send")
+    const last = render().actions.get("confirm")!
+    last()
+    last()
+    await settle()
+    expect(sent).toEqual([`${notice}\n\nRecipient\n\n${message}`])
+    dispose()
   } finally {
     if (previous) Object.defineProperty(globalThis, "task", previous)
     else Reflect.deleteProperty(globalThis, "task")

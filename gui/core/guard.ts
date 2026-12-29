@@ -21,7 +21,8 @@ export function reconcile(item: Item, answer: Receipt) {
 
 export function Guard(api: Contract, adapter: Adapter, save: () => Promise<void>, current: () => boolean) {
   const reviewing = new Set<string>()
-  async function send(item: Item, settings: Settings, confirm: (preview: string) => Promise<boolean>) {
+  async function send(item: Item, settings: Settings,
+                      confirm: (preview: string, parts: { notice?: string; exact: string }) => Promise<boolean>) {
     if (!current() || locked(item) || reviewing.has(item.id)) return
     if (!item.body.trim()) return "Write a message first."
     reviewing.add(item.id)
@@ -37,7 +38,7 @@ export function Guard(api: Contract, adapter: Adapter, save: () => Promise<void>
       if (!exact.includes(item.body) || !exact.includes(item.title)) return "Check the recipient and full message."
       const options = review?.options && { ...review.options }
       const preview = review ? `${review.notice}\n\n${exact}` : exact
-      if (!await confirm(preview)) return
+      if (!await confirm(preview, { notice: review?.notice, exact })) return
       if (!unchanged() || exact !== adapter.preview(item)) return "The draft changed. Review it again."
       const key = adapter.idempotencyKey?.(item) ??
         `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`

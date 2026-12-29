@@ -16,6 +16,7 @@ export interface ViewState {
   recording: boolean
   editor: Editor
   sources: Editor
+  review?: { title: string; notice?: string; exact: string; accept: string; cancel: string; decide(value: boolean): void }
 }
 
 export type Action = "open" | "signIn" | "paste" | "reopen" | "cancel" | "choose" | "manual" | "tick" |
@@ -122,6 +123,19 @@ export function Surface(ui: UiLibrary, t: Palette, blueprint: Blueprint, state: 
   }
 
   function panel() {
+    const review = state.review
+    if (review) {
+      const decision = (approve: boolean) => ui.button({
+        key: approve ? "confirm" : "cancel", text: approve ? review.accept : review.cancel,
+        variant: approve ? t.button.accent : t.button.normal, onPress: () => review.decide(approve),
+      })
+      return ui.col({ key: "review", grow: 1, minH: 0, scrollY: true, w: "full", fill: t.surface, gap: space.m, pad: space.l }, [
+        ui.text(review.title, { ...type.heading, color: t.text, wrap: true }),
+        review.notice ? card([note(review.notice)]) : null,
+        card([ui.text(review.exact, { ...type.body, w: "full", color: t.text, wrap: true, selectable: true })]),
+        row(decision(false), decision(true)),
+      ])
+    }
     const gated = !live && (!state.manual || auth.phase === "waiting" || auth.phase === "workspace")
     return ui.col({ key: "panel", grow: 1, minH: 0, scrollY: true, w: "full", fill: t.surface, gap: space.m, pad: space.l }, [
       ui.text(blueprint.name, { ...type.heading, color: t.text }), note(blueprint.role),

@@ -72,7 +72,7 @@ function session(ctx: WindowContext, blueprint: Blueprint, adapter: Adapter, aut
   const item = () => state.items.find(row => row.id === state.selected)
   const editable = () => {
     const row = item()
-    return current() && state.page === "compose" && !!row && !locked(row) && layout.PanelState("main") === "visible"
+    return current() && !state.review && state.page === "compose" && !!row && !locked(row) && layout.PanelState("main") === "visible"
   }
   const voice = Voice(ctx.GetService("Audio"), server, route.directory, editable, () => {
     state.recording = voice.recording
@@ -155,6 +155,26 @@ function session(ctx: WindowContext, blueprint: Blueprint, adapter: Adapter, aut
     redraw()
   }
 
+  function review(title: string, exact: string, accept: string, cancel: string, notice?: string) {
+    const visible = () => ready() && !failed && layout.PanelState("main") === "visible"
+    if (state.review || !visible()) return Promise.resolve(false)
+    return new Promise<boolean>(resolve => {
+      function decide(value: boolean) {
+        if (state.review?.decide !== decide) return
+        state.review = undefined
+        resolve(value && visible())
+        if (current()) redraw()
+      }
+      state.review = { title, notice, exact, accept, cancel, decide }
+      redraw()
+    })
+  }
+
+  function close() {
+    state.review?.decide(false)
+    voice.cancel()
+  }
+
   async function check(row: Item) {
     if (!row.approval || !ready() || !["checking", "queued", "submitted"].includes(row.state)) return
     await pollReceipt(async () => {
@@ -198,9 +218,8 @@ function session(ctx: WindowContext, blueprint: Blueprint, adapter: Adapter, aut
     }
     if (action === "saveList") {
       const sources = [...new Set(state.sources.Text().split(/\r?\n/).map(s => s.trim()).filter(Boolean))]
-      if (ready() && adapter.setup && !await adapter.setup(api, sources, body => dialog.ConfirmAsync({
-        title: "Update watched lists?", body, confirmLabel: "Update lists", cancelLabel: "Keep editing",
-      }))) return
+      if (ready() && adapter.setup && !await adapter.setup(api, sources, body =>
+        review("Update watched lists?", body, "Update lists", "Keep editing"))) return
       if (!current()) return
       state.lists.sources = sources
       await persist("lists")
@@ -238,28 +257,23 @@ function session(ctx: WindowContext, blueprint: Blueprint, adapter: Adapter, aut
       if (!same()) return
       row.suggestion = draft.pending
       row.detail = draft.message
-      if (draft.text && draft.text !== before && await dialog.ConfirmAsync({
-        title: "Use this suggestion?", body: `Check the names, numbers and claims before sending.\n\n${draft.text}`,
-        confirmLabel: "Use suggestion", cancelLabel: "Keep my text",
-      }) && same()) {
+      if (draft.text && draft.text !== before && await review("Use this suggestion?", draft.text,
+        "Use suggestion", "Keep my text", "Check the names, numbers and claims before sending.") && same()) {
         editor.SetText(draft.text)
         return update()
       }
       if (same()) await save()
     }
     if (action === "send") {
-      const problem = await guard.send(row, settings, body => dialog.ConfirmAsync({
-        title: `Send with ${blueprint.name}?`, body, confirmLabel: "Send exactly this", cancelLabel: "Keep editing",
-      }))
+      const problem = await guard.send(row, settings, (_, parts) =>
+        review(`Send with ${blueprint.name}?`, parts.exact, "Send exactly this", "Keep editing", parts.notice))
       if (problem) state.message = problem
       else if (row.approval) await check(row)
     }
     if (action === "receipt") await check(row)
-    if (action === "withdraw") await guard.withdraw(row, body => dialog.ConfirmAsync({
-      title: "Withdraw this invitation and stop future invitations?",
-      body: `This permanently stops invitations to this person from this workspace.\n\n${body}`,
-      confirmLabel: "Withdraw and stop", cancelLabel: "Keep invitation",
-    }))
+    if (action === "withdraw") await guard.withdraw(row, body =>
+      review("Withdraw this invitation and stop future invitations?", body, "Withdraw and stop", "Keep invitation",
+        "This permanently stops invitations to this person from this workspace."))
     if (action === "learn" && learn(state.samples, row, settings)) await persist("voice")
   }
 
@@ -322,10 +336,10 @@ function session(ctx: WindowContext, blueprint: Blueprint, adapter: Adapter, aut
     if (key === "Escape") voice.cancel()
     else if (editable()) act("dictate")
   })
-  return { load, state, editable, dictate: () => act("dictate"), close: voice.cancel,
+  return { load, state, editable, dictate: () => act("dictate"), close,
     surface: (view: View) => Surface(ui, Tokens(view.dark), blueprint, state, auth, act, change, settingsView,
       (key, field) => { if (!state.recording) void run(() => configure(key, field)) }),
-    dispose() { tick.dispose(); voice.cancel() },
+    dispose() { tick.dispose(); close() },
   }
 }
 
