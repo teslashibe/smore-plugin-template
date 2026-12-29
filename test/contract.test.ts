@@ -27,7 +27,7 @@ function fixture() {
   let stopped = 0
   let expire: () => void = () => {}
   let accept: (url: string) => void = () => {}
-  const options = { refresh: true, reject: false, revocation: true, unavailable: false, forbidden: false }
+  const options = { refresh: true, reject: false, revocation: true, unavailable: false, forbidden: false, scope: "agents:read" }
   const secrets = {
     Available: () => !options.unavailable,
     GetAsync: async (key: string) => vault.get(key) ?? null,
@@ -40,7 +40,7 @@ function fixture() {
     if (request.url === origin() + "/oauth/token") {
       const renewing = request.body?.includes("grant_type=refresh_token")
       if (renewing && !options.refresh) return { ok: false, status: 400 }
-      return { ok: true, json: { resource, token_type: "Bearer", scope: "agents:read",
+      return { ok: true, json: { resource, token_type: "Bearer", scope: options.scope,
         access_token: renewing ? "new-access" : "private-access", refresh_token: renewing ? "new-refresh" : "private-refresh" } }
     }
     if (request.url === origin() + "/.well-known/oauth-authorization-server") return {
@@ -177,7 +177,34 @@ test("a missing or off-origin revocation endpoint uses Connections without discl
   assert.equal(f.vault.size, 0)
   assert.equal(f.links.at(-1), origin() + "/app/settings/connections")
   assert.match(f.grant.message, /revoke/)
+  assert.ok(f.grant.message.includes(`MCP and API, remove ${spec.name}`))
   assert.ok(f.requests.every(r => r.url.startsWith(origin() + "/")))
+})
+
+test("wrong workspaces and partial consent never enable calls or persist an unverified workspace", async () => {
+  const f = fixture()
+  await f.grant.start()
+  await f.grant.accept(callback)
+  f.options.forbidden = true
+  await f.grant.choose(space, f.api.tools)
+  assert.equal(f.grant.phase, "workspace")
+  assert.equal(f.grant.workspace, "")
+  assert.equal(JSON.parse([...f.vault.values()][0]).workspace, "")
+  await assert.rejects(() => f.api.call("smore_list_agents", {}), is("signed_out"))
+  assert.deepEqual(f.requests.filter(r => r.url === resource).map(r => r.json.method), ["tools/list"])
+  assert.equal(f.requests.filter(r => r.body?.includes("grant_type=refresh_token")).length, 0)
+  f.options.forbidden = false
+  await f.grant.choose(space, f.api.tools)
+  assert.equal(f.grant.phase, "ready")
+  const partial = fixture()
+  partial.options.scope = "other:read"
+  await partial.grant.start()
+  await partial.grant.accept(callback)
+  await partial.grant.choose(space, partial.api.tools)
+  assert.equal(partial.grant.phase, "workspace")
+  assert.match(partial.grant.message, /Sign out and approve/)
+  assert.equal(partial.grant.workspace, "")
+  assert.ok(partial.requests.every(r => r.url !== resource))
 })
 
 test("cancelling during a slow keychain write removes the late credential", async () => {

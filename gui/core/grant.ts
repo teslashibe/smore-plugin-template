@@ -290,6 +290,10 @@ export function Grant(blueprint: Blueprint, secrets: SecretsService, http: HttpS
 
   async function choose(workspace: string, verify: () => Promise<unknown>) {
     if (!credential || phase !== "workspace") return
+    const granted = credential.scopes
+    if (blueprint.scopes.some(scope => !granted.includes(scope))) {
+      return show("workspace", "Some permissions are missing. Sign out and approve the requested access to continue.")
+    }
     if (!validWorkspace(workspace)) return show("workspace", "Enter the workspace ID approved in your browser.")
     const attempt = ++revision
     credential = { ...credential, workspace }
@@ -373,7 +377,7 @@ export function Grant(blueprint: Blueprint, secrets: SecretsService, http: HttpS
       }
     } catch {}
     if (attempt !== revision) return
-    show(phase, `${message} Remove this device in S’more Settings → Connections to revoke access.`.trim())
+    show(phase, `${message} To revoke access, open S’more Settings → Connections. Under MCP and API, remove ${blueprint.name} for this device.`.trim())
     try { open(base + "/app/settings/connections") } catch {}
   }
 

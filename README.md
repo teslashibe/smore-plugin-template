@@ -34,7 +34,9 @@ The destination must be a new folder. The generator updates the package, manifes
 
 ## Review and privacy
 
-Each plugin signs in separately. The browser approves one workspace. Enter that workspace’s ID in the sidebar to verify access. If the browser cannot finish the loopback redirect, paste the complete return address in the sidebar. Only the plugin’s OS keychain entry, `smore.oauth.<id>`, stores the access and refresh tokens. Switching workspaces starts another sign-in. Sign-out clears the local grant. When the issuer has no automatic revocation endpoint, remove the device in **Settings → Connections** in the browser to finish revoking access.
+Each plugin signs in separately. Approve one workspace in the browser. If the browser cannot finish the loopback redirect, paste the complete return address in the sidebar. Under **Settings → General** in the approved workspace, copy the **Workspace ID**. Enter it in the sidebar to verify access. Switching workspaces starts another sign-in.
+
+Only the plugin’s OS keychain entry, `smore.oauth.<id>`, stores the access and refresh tokens. Sign-out clears the local grant. When the issuer has no automatic revocation endpoint, open **Settings → Connections** in the approved workspace. Under **MCP and API**, find the plugin on this device and choose **Remove** to finish revoking access.
 
 The default origin is `https://app.makesmores.com`. A development blueprint may explicitly set `developmentOrigin` to an HTTP loopback origin with a port. Use a separate development plugin ID. No workspace file can choose the server.
 

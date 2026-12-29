@@ -73,7 +73,7 @@ export function Surface(ui: UiLibrary, t: Palette, blueprint: Blueprint, state: 
       button("cancel", "Cancel"),
     ])
     if (auth.phase === "workspace") return card([
-      title("Choose your workspace"), note(auth.message || "Enter the ID of the workspace you just approved."),
+      title("Choose your workspace"), note(auth.message || "Copy the Workspace ID from Settings → General in the workspace you just approved."),
       row(button("choose", "Enter workspace ID", true), button("cancel", "Sign out")),
     ])
     return card([title("Sign in to S’more"), note(auth.message || "Connect a workspace to check for new items."),

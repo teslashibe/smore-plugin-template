@@ -208,7 +208,7 @@ function session(ctx: WindowContext, blueprint: Blueprint, adapter: Adapter, aut
       return
     }
     if (action === "choose") {
-      const workspace = await dialog.PromptAsync({ title: "Workspace ID", body: "Use the ID for the workspace you approved in S’more." })
+      const workspace = await dialog.PromptAsync({ title: "Workspace ID", body: "In the workspace you approved, open S’more Settings → General. Copy the Workspace ID and paste it here." })
       if (workspace && current()) await auth.choose(workspace.trim().toLowerCase(), api.tools)
       return
     }
