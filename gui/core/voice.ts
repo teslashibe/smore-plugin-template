@@ -35,10 +35,16 @@ export async function suggest(api: Contract, adapter: Adapter, item: Item, sampl
       (pending && (pending.id !== draft.draft_id || pending.type !== draft.type || pending.platform !== draft.platform))) {
     throw new Error("Unrecognized draft")
   }
+  if (draft.ai_policy && draft.ai_policy.status !== "no_rule_found") {
+    return { message: "Check the community’s rules on writing assistance. Your draft is unchanged." }
+  }
   if (draft.state === "failed") return { message: "No suggestion was available. Your draft is unchanged." }
   if (draft.state === "ready" && Array.isArray(draft.options)) {
-    const options = draft.options.filter(option => option.facts?.local_check === "pass" &&
-      option.claims?.status !== "fail" && typeof option.body === "string" && option.body.trim())
+    const options = draft.options.filter(option => option?.facts?.local_check === "pass" &&
+      (!option.claims || option.claims.status === "pass") && (!option.checks || option.checks.clean === true) &&
+      (!option.guard || (option.guard.ran === true && option.guard.passed === true &&
+        Array.isArray(option.guard.failed) && option.guard.failed.length === 0)) &&
+      typeof option.body === "string" && option.body.trim())
     if (options.length) return { text: choose(options.map(option => option.body), samples) }
     return { message: "No suggestion passed the checks. Your draft is unchanged." }
   }

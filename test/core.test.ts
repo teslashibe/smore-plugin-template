@@ -243,6 +243,31 @@ test("suggestions are checked by id on demand and selected locally from passing 
   assert.equal(row.body, "Reviewed words")
 })
 
+test("suggestions exclude failed rewrites and unchecked claims before local ranking", async () => {
+  const facts = { local_check: "pass" }
+  const option = { body: "Short", facts }
+  const safe = { body: "Here is the checked draft.", facts, checks: { clean: true },
+    guard: { ran: true, passed: true, failed: [] }, claims: { status: "pass" } }
+  const job = { draft_id: "job", type: "message", platform: "example", state: "ready", poll_after_s: null,
+    options: [
+      { ...option, checks: { clean: false } },
+      { ...option, guard: { ran: true, passed: false, failed: ["numbers_changed"] } },
+      { ...option, guard: { ran: false, passed: true, failed: [] } },
+      { ...option, claims: { status: "unchecked" } },
+      { ...option, claims: { status: "fail" } },
+    ] }
+  const channel = adapter({ async draft() { return job } })
+  const row = pending()
+  assert.equal((await suggest(api, channel, row, [])).text, undefined)
+  job.options.push(safe)
+  assert.equal((await suggest(api, channel, row, ["Short"])).text, safe.body)
+  for (const status of ["possible_ban", "banned", "unknown", "no_rule_found"]) {
+    const policy = adapter({ async draft() { return { ...job, ai_policy: { status } } } })
+    const result = await suggest(api, policy, row, [])
+    assert.equal(result.text, status === "no_rule_found" ? safe.body : undefined)
+  }
+})
+
 test("a lost send response stays locked across reloads; only a receipt can advance it", async () => {
   let calls = 0
   let saved = ""

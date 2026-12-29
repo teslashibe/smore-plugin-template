@@ -99,7 +99,14 @@ export interface Writing {
   type: string
   state: string
   poll_after_s: number | null
-  options?: { body: string; facts: { local_check: string }; claims?: { status: string } }[]
+  ai_policy?: { status: string }
+  options?: {
+    body: string
+    facts: { local_check: string }
+    claims?: { status: string }
+    checks?: { clean: boolean }
+    guard?: { ran: boolean; passed: boolean; failed: string[] }
+  }[]
 }
 
 export interface RpcRequest {
