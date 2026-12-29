@@ -1,0 +1,56 @@
+import { test, expect } from "bun:test"
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { tmpdir } from "node:os"
+import { check, scan } from "../scripts/check-rules.ts"
+
+test("the TypeScript scanner identifies comments without mistaking literals or a leading shebang for trivia", () => {
+  for (const suffix of ["ts", "tsx", "js", "mjs", "cjs"]) {
+    const scanFile = (text: string) => scan("example." + suffix, text, true)
+    for (const text of [
+      "// initial", "const value = 'ok' /* hidden */", "const value = `item ${1 /* hidden */} next`",
+      "const value = `item ${1} next` // hidden", "/** docs */ function run() {}", "const a = /[/]/; // end",
+      "const s = 'x';\n#!second",
+    ]) expect(() => scanFile(text)).toThrow()
+    scanFile("#!/usr/bin/env bun\nconst value = 'https://example.net/*path*/'")
+    scanFile("const value = `https://example.net/${1}/**`")
+    scanFile("const value = /https?:\\/\\//")
+  }
+  scan("panel.tsx", "const v = <label>https://example.com</label>", true)
+  expect(() => scan("panel.tsx", "const v = <label>{/* hidden */}</label>", true)).toThrow(/comment/)
+})
+
+test("visible text rejects vendor and agent names in literals, templates and JSX", () => {
+  for (const word of ["Claude", "anthropic", "OpenAI", "firecrawl", "scrapecreators", "alexandria", "Pinned session", "in chat"]) {
+    for (const text of [`ui.text("${word}")`, `ui.text(\`a \${n} ${word}\`)`, `const v = <label>${word}</label>`]) {
+      expect(() => scan("panel.tsx", text, true)).toThrow(/wording/)
+    }
+  }
+  expect(() => scan("panel.ts", 'ui.text("Open" + "AI")', true)).toThrow(/wording/)
+  expect(() => scan("panel.ts", "class DraftManager {}", true)).toThrow(/noun/)
+  scan("tests.ts", 'const vendor = "anthropic"', false)
+})
+
+test("instructions allow only the one-line rule at every depth; prohibited folders and links fail closed", () => {
+  const root = mkdtempSync(join(tmpdir(), "smore-rules-"))
+  try {
+    const nested = join(root, "gui", "nested")
+    mkdirSync(nested, { recursive: true })
+    for (const name of ["AGENTS.md", "CLAUDE.md"]) {
+      const file = join(nested, name)
+      for (const invalid of ["", "more", "Do not add or retain code comments.\n\n"]) {
+        writeFileSync(file, invalid)
+        expect(() => check(root)).toThrow(/instructions/)
+      }
+      writeFileSync(file, "Do not add or retain code comments.\n")
+      check(root)
+    }
+    for (const dir of [".claude", ".cursor", ".codex"]) {
+      mkdirSync(join(nested, dir))
+      expect(() => check(root)).toThrow(/prohibited/)
+      rmSync(join(nested, dir), { recursive: true })
+    }
+    symlinkSync(root, join(nested, "link"))
+    expect(() => check(root)).toThrow(/prohibited/)
+  } finally { rmSync(root, { force: true, recursive: true }) }
+})

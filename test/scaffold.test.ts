@@ -1,0 +1,179 @@
+import { test, expect, mock } from "bun:test"
+import { execFileSync } from "node:child_process"
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { join, resolve } from "node:path"
+import { tmpdir } from "node:os"
+import { blueprint } from "../gui/blueprint.ts"
+import { adapter } from "../gui/adapter.ts"
+import type { Blueprint, Teammate } from "../gui/core/types.ts"
+import { check, files, manifest } from "../scripts/check-rules.ts"
+import { scaffold, syncCore } from "../scripts/scaffold.ts"
+import { syncCamp } from "../scripts/sync-camp.ts"
+
+const root = resolve(import.meta.dir, "..")
+const read = (file: string) => readFileSync(file, "utf8")
+const options = { name: 'S’more "Lake"', id: "smore-lake", command: "smore-lake", role: "Community review" }
+
+test("mount registers a panel, commands and an optional teammate and isolates manual drafts across sessions", async () => {
+  const ui = new Proxy({}, { get: (_, name) => (...args: unknown[]) => ({ name, args }) })
+  mock.module("@opencode/plugin", () => ({ default: { defineWindow: (setup: unknown) => setup } }))
+  mock.module("@opencode/ui", () => ({ default: ui }))
+  const { mountPlugin } = await import("../gui/core/runtime.ts")
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "task")
+  Object.defineProperty(globalThis, "task", { configurable: true, value: { delay: () => { throw new Error("Unrequested timer") } } })
+  try {
+    let panel!: PanelSpec
+    let sidebar!: { at: string }
+    let route!: () => void
+    let dispose!: () => void
+    let session = "one"
+    let directory = "/local"
+    const saved = new Map<string, string>()
+    const commands: CommandSpec[] = []
+    const events: unknown[] = []
+    const registration: Teammate = { id: "lake", name: "Lake", pluginId: "smore-lake", role: "Community",
+      faceSvg: '<svg viewBox="0 0 8 8"><circle cx="4" cy="4" r="3"/></svg>', line: "Review", says: "Ready",
+      panelId: "smore-lake:main", slash: "/smore-lake", requiresSmoreAuth: true, jobs: [] }
+    const team = {
+      register(value: Teammate) { events.push(value); return "handle" },
+      setBadge(handle: string, count: number) { events.push([handle, count]) },
+      unregister(handle: string) { events.push(handle) },
+    }
+    const services: Record<string, unknown> = {
+      Contracts: { Use: (id: string) => {
+        expect(id).toBe("camp.teammates")
+        return { Get: () => team, Changed: { Connect() {} } }
+      } },
+      Sessions: { Routed: () => ({ id: session, serverId: "local", directory }),
+        RoutedChanged: { Connect: (f: () => void) => { route = f } } },
+      Layout: { PanelState: () => "visible" },
+      Server: { IsLocal: () => true },
+      Workspace: {
+        StatAsync: async (path: string) => ({ exists: saved.has(path) }),
+        ReadFileAsync: async (path: string) => ({ text: saved.get(path) }),
+        WriteFileAsync: async (path: string, text: string) => { saved.set(path, text); return { ok: true } },
+      },
+      Secrets: { Available: () => true, GetAsync: async () => null },
+      Dialog: { PromptAsync: async () => "A private draft" },
+    }
+    const ctx = {
+      GetService: (name: string) => services[name],
+      CreateSignal: () => ({ Fire() {}, Version: () => 1 }),
+      CreateEditor: () => ({ Text: () => "", SetText() {}, Changed: { Connect() {} }, KeyPressed: { Connect() {} } }),
+      AddPanel: (spec: PanelSpec) => { panel = spec }, AddSlot: (spec: { at: string }) => { sidebar = spec },
+      AddCommand: (spec: CommandSpec) => commands.push(spec),
+      Disposing: { Connect: (f: () => void) => { dispose = f } },
+    } as unknown as WindowContext
+    const testSpec: Blueprint = { ...blueprint, id: registration.pluginId, slash: registration.slash, teammate: registration }
+    const setup = mountPlugin(testSpec, adapter) as unknown as (ctx: WindowContext) => void
+    setup(ctx)
+    const settle = () => new Promise<void>(resolve => setImmediate(resolve))
+    await settle()
+    expect(panel.id).toBe("main")
+    expect(sidebar.at).toBe("sidebar.section")
+    expect(commands.map(command => command.bind)).toEqual([testSpec.shortcut, "mod+alt+m"])
+    expect(commands[0].slash).toEqual({ name: "smore-lake" })
+    expect(events).toEqual([registration, ["handle", 0]])
+    const render = () => panel.render!({ dark: false } as View, {} as PanelProps)
+    async function press(key: string) {
+      let action: (() => void) | undefined
+      JSON.stringify(render(), (_, value) => {
+        if (value?.key === key) action = value.onPress
+        return value
+      })
+      expect(action).toBeDefined()
+      action!()
+      await settle()
+    }
+    await press("manual")
+    await press("new")
+    expect(JSON.stringify(render())).toContain("A private draft")
+    expect(events.at(-1)).toEqual(["handle", 1])
+    for (const [id, dir, visible] of [["two", "/local", false], ["one", "/other", false], ["one", "/local", true]] as const) {
+      session = id
+      directory = dir
+      route()
+      await settle()
+      await press("manual")
+      expect(JSON.stringify(render()).includes("A private draft")).toBe(visible)
+    }
+    dispose()
+    expect(events.at(-1)).toBe("handle")
+    expect(JSON.stringify(events)).not.toContain("A private draft")
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "task", previous)
+    else Reflect.deleteProperty(globalThis, "task")
+    mock.restore()
+  }
+})
+
+test("the package, manifest and blueprint agree and the installer only removes its own link", () => {
+  expect(manifest(root).id).toBe(blueprint.id)
+  const home = mkdtempSync(join(tmpdir(), "smore-install-"))
+  try {
+    const install = (...args: string[]) => execFileSync("sh", [join(root, "install.sh"), ...args],
+      { env: { ...process.env, OPENCODE_CONFIG_DIR: home }, stdio: "pipe" })
+    const dest = join(home, "plugins", blueprint.id)
+    install()
+    install()
+    expect(read(join(dest, "init.ts"))).toBe(read(join(root, "gui/init.ts")))
+    install("--uninstall")
+    mkdirSync(dest)
+    expect(() => install("--uninstall")).toThrow()
+    expect(() => install()).toThrow()
+    expect(existsSync(dest)).toBe(true)
+  } finally { rmSync(home, { recursive: true, force: true }) }
+})
+
+if (blueprint.id === "smore-plugin-template") test("scaffold rewrites identities, keeps the core byte-identical and refuses an occupied folder", () => {
+  const temp = mkdtempSync(join(tmpdir(), "smore-scaffold-"))
+  const out = join(temp, "generated")
+  try {
+    scaffold({ ...options, out })
+    expect(manifest(out).id).toBe(options.id)
+    expect(read(join(out, "gui/blueprint.ts"))).toContain('slash: "/smore-lake"')
+    expect(read(join(out, "gui/blueprint.ts"))).toContain('shortcut: "alt+shift+l"')
+    expect(read(join(out, "gui/adapter.ts"))).toContain(JSON.stringify(options.name))
+    expect(read(join(out, "package.json"))).toContain(options.role)
+    expect(existsSync(join(out, ".git"))).toBe(false)
+    expect(existsSync(join(out, "node_modules"))).toBe(false)
+    expect(() => scaffold({ ...options, out })).toThrow(/new folder/)
+    expect(() => scaffold({ ...options, id: "smore-../escape", out })).toThrow()
+    const path = join(out, "gui/core/tick.ts")
+    writeFileSync(path, "export const changed = true\n")
+    syncCore(root, out)
+    for (const name of files(join(root, "gui/core"))) {
+      expect(read(join(out, "gui/core", name))).toBe(read(join(root, "gui/core", name)))
+    }
+    check(out)
+  } finally { rmSync(temp, { recursive: true, force: true }) }
+})
+
+test("Camp sync checks the committed source, byte parity, notices and comments without touching an installed app", () => {
+  const temp = mkdtempSync(join(tmpdir(), "smore-sync-"))
+  try {
+    const repo = join(temp, "source")
+    const desktop = join(temp, "camp/packages/desktop")
+    const notice = join(desktop, "THIRD_PARTY_NOTICES.md")
+    mkdirSync(repo)
+    for (const part of ["gui", "package.json", "LICENSE"]) cpSync(join(root, part), join(repo, part), { recursive: true })
+    const git = (...args: string[]) => execFileSync("git", ["-C", repo, ...args], { stdio: "pipe" })
+    git("init", "-q")
+    git("add", "gui", "LICENSE", "package.json")
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Fixture")
+    mkdirSync(join(desktop, "plugins"), { recursive: true })
+    writeFileSync(notice, "# Notices\n")
+    const sync = () => syncCamp(repo, join(temp, "camp"))
+    const target = sync()
+    expect(read(join(target, "init.ts"))).toBe(read(join(repo, "gui/init.ts")))
+    const once = read(notice)
+    expect(once).toContain(`## ${blueprint.id}`)
+    expect(once).toContain("MIT License")
+    sync()
+    expect(read(notice)).toBe(once)
+    writeFileSync(join(repo, "gui/init.ts"), "// refused")
+    expect(sync).toThrow(/comment/)
+    writeFileSync(join(repo, "gui/init.ts"), "export const changed = true\n")
+    expect(sync).toThrow(/Commit/)
+  } finally { rmSync(temp, { recursive: true, force: true }) }
+})

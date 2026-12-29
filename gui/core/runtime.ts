@@ -1,0 +1,351 @@
+import plugin from "@opencode/plugin"
+import ui from "@opencode/ui"
+import type { Adapter, Blueprint, Contract as API, Filter, Item, Page, Teammate } from "./types"
+import { Grant, loopback } from "./grant"
+import { Transport, pollReceipt } from "./transport"
+import { Contract, Refusal } from "./contract"
+import { Ledger, merge } from "./ledger"
+import { Guard, locked, skip, reconcile } from "./guard"
+import { Tick } from "./tick"
+import { Voice, examples, learn } from "./voice"
+import { Settings, allowed, titles, settingsView, type Setting } from "./settings"
+import { Surface, type ViewState, type Action } from "./surface"
+import { Tokens, tokens } from "./tokens"
+
+interface Team {
+  register(teammate: Teammate): string
+  unregister(handle: string): void
+  setBadge(handle: string, count: number): void
+}
+
+function teammate(ctx: WindowContext, descriptor?: Teammate) {
+  if (!descriptor) return { badge(_count: number) {}, dispose() {} }
+  const live = ctx.GetService("Contracts").Use<Team>("camp.teammates")
+  let bound: { team: Team; handle: string } | undefined
+  let count = 0
+  function dispose() {
+    try { if (bound) bound.team.unregister(bound.handle) } catch {}
+    bound = undefined
+  }
+  function bind() {
+    dispose()
+    const team = live.Get()
+    if (!team || !descriptor) return
+    try {
+      bound = { team, handle: team.register(descriptor) }
+      team.setBadge(bound.handle, count)
+    } catch { dispose() }
+  }
+  bind()
+  live.Changed.Connect(bind)
+  return { dispose, badge(next: number) {
+    if (count === next) return
+    count = next
+    try { if (bound) bound.team.setBadge(bound.handle, count) } catch { dispose() }
+  } }
+}
+
+function session(ctx: WindowContext, blueprint: Blueprint, adapter: Adapter, auth: ReturnType<typeof Grant>,
+                 route: Session, current: () => boolean, redraw: () => void, reload: () => void) {
+  const layout = ctx.GetService("Layout")
+  const dialog = ctx.GetService("Dialog")
+  const server = ctx.GetService("Server")
+  const editor = ctx.CreateEditor()
+  const state: ViewState = {
+    page: "queue", filter: "New", items: [], selected: "", samples: [], lists: { settings: Settings(blueprint), sources: [] },
+    manual: false, setup: false, message: "", busy: true, recording: false, editor, sources: ctx.CreateEditor(),
+  }
+  const scope = JSON.stringify([route.serverId, route.directory, route.id, auth.workspace])
+  const store = Ledger(ctx.GetService("Workspace"), blueprint.id, scope, current)
+  const ready = () => current() && auth.phase === "ready"
+  const client = Contract(blueprint, Transport(auth))
+  const api: API = {
+    async tools() {
+      if (!current()) throw new Refusal("signed_out")
+      return client.tools()
+    },
+    async call(name, args, key) {
+      if (!ready()) throw new Refusal("signed_out")
+      return client.call(name, args, key)
+    },
+  }
+  const item = () => state.items.find(row => row.id === state.selected)
+  const editable = () => {
+    const row = item()
+    return current() && state.page === "compose" && !!row && !locked(row) && layout.PanelState("main") === "visible"
+  }
+  const voice = Voice(ctx.GetService("Audio"), server, route.directory, editable, () => {
+    state.recording = voice.recording
+    if (current()) redraw()
+  })
+  let failed = false
+  function error(problem: unknown) {
+    if (!current()) return
+    state.message = problem instanceof Refusal ? problem.message : "Couldn’t complete that action. Check the workspace and reload."
+    redraw()
+  }
+  function storageError() {
+    failed = true
+    if (!current()) return
+    state.message = "Saved data changed or couldn’t be read or written. Copy any unsaved text before reloading."
+    redraw()
+  }
+  async function save() {
+    if (failed) throw new Error()
+    try { await store.write("queue", state.items) } catch (problem) { storageError(); throw problem }
+  }
+  const guard = Guard(api, adapter, save, () => ready() && !failed)
+  const tick = Tick(api, adapter, state.lists, () => ready() && !failed, async rows => {
+    state.items = merge(state.items, rows)
+    await save()
+    if (current()) redraw()
+  }, task.delay, error)
+
+  async function load() {
+    try {
+      const lists = await store.read("lists", state.lists)
+      state.lists.settings = Settings(blueprint, lists.settings)
+      state.lists.sources = lists.sources
+      state.items = await store.read("queue", [])
+      state.samples = await store.read("voice", [])
+      if (current() && ready()) tick.schedule()
+    } catch {
+      storageError()
+    } finally {
+      state.busy = false
+      if (current()) redraw()
+    }
+  }
+
+  function update() {
+    const row = item()
+    if (!current() || !row || locked(row) || editor.Text() === row.body) return
+    row.body = editor.Text()
+    void save().catch(storageError)
+    redraw()
+  }
+  editor.Changed.Connect(update)
+
+  function select(row: Item) {
+    state.selected = row.id
+    state.page = "compose"
+    editor.SetText(row.body)
+    redraw()
+  }
+
+  function change(page: Page, filter: Filter) {
+    if (!current() || state.busy || state.recording) return
+    state.page = page
+    state.filter = filter
+    redraw()
+  }
+
+  async function check(row: Item) {
+    if (!row.approval || !ready() || !["checking", "queued", "submitted"].includes(row.state)) return
+    await pollReceipt(async () => {
+      const result = await adapter.receipt(api, row)
+      if (ready()) {
+        reconcile(row, result)
+        await save()
+        redraw()
+      }
+      return result
+    }, seconds => task.wait(seconds), ready)
+  }
+
+  async function perform(action: Action, id?: string) {
+    if (action === "reload") return reload()
+    if (action === "manual") { state.manual = true; return }
+    if (action === "signIn") { state.manual = false; return auth.start() }
+    if (action === "reopen") return auth.reopen()
+    if (action === "cancel") return auth.phase === "workspace" ? auth.signOut() : auth.cancel()
+    if (action === "paste") {
+      const url = await dialog.PromptAsync({ title: "Paste the complete return address", secret: true })
+      if (url && current()) await auth.accept(url)
+      return
+    }
+    if (action === "choose") {
+      const workspace = await dialog.PromptAsync({ title: "Workspace ID", body: "Use the ID for the workspace you approved in S’more." })
+      if (workspace && current()) await auth.choose(workspace.trim().toLowerCase(), api.tools)
+      return
+    }
+    if (action === "select") {
+      const row = state.items.find(entry => entry.id === id)
+      if (row) select(row)
+      return
+    }
+    if (failed) return storageError()
+    if (action === "tick") return tick.now()
+    if (action === "setup") {
+      state.setup = !state.setup
+      if (state.setup) state.sources.SetText(state.lists.sources.join("\n"))
+      return
+    }
+    if (action === "saveList") {
+      state.lists.sources = [...new Set(state.sources.Text().split(/\r?\n/).map(s => s.trim()).filter(Boolean))]
+      await store.write("lists", state.lists)
+      state.setup = false
+      return
+    }
+    if (action === "new") {
+      const name = await dialog.PromptAsync({ title: "Name this local draft" })
+      if (!name?.trim() || !current()) return
+      const row: Item = { id: `local:${Date.now()}`, title: name.trim(), context: "", body: "", timestamp: Date.now(),
+        fields: { local: "true" }, state: "pending" }
+      state.items.unshift(row)
+      select(row)
+      return save()
+    }
+    const row = item()
+    if (!row) return
+    const settings = state.lists.settings
+    if (action === "skip") {
+      skip(row)
+      await save()
+      state.page = "queue"
+      return
+    }
+    if (action === "dictate" && !locked(row)) {
+      try { await voice.toggle(editor, settings.microphone) }
+      catch { state.message = "Check your microphone and the local dictation plugin." }
+      return
+    }
+    if (!ready() || row.fields.local === "true") return
+    if (action === "draft" && !locked(row)) {
+      const before = row.body
+      const draft = await adapter.draft(api, row, examples(state.samples, settings))
+      if (ready() && row === item() && before === row.body && !locked(row) && draft) {
+        editor.SetText(draft)
+        update()
+      }
+    }
+    if (action === "send") {
+      const problem = await guard.send(row, settings, body => dialog.ConfirmAsync({
+        title: `Send with ${blueprint.name}?`, body, confirmLabel: "Send exactly this", cancelLabel: "Keep editing",
+      }))
+      if (problem) state.message = problem
+      else if (row.approval) await check(row)
+    }
+    if (action === "receipt") await check(row)
+    if (action === "learn" && learn(state.samples, row, settings)) await store.write("voice", state.samples)
+  }
+
+  async function configure(key: Setting, field?: string) {
+    const settings = state.lists.settings
+    if (key === "signOut") return auth.signOut()
+    if (key === "workspace") {
+      if (ready()) {
+        const ok = await dialog.ConfirmAsync({ title: "Switch workspace?", body: "Sign out here, then approve another workspace in your browser." })
+        if (!ok || !current()) return
+        await auth.signOut()
+      }
+      state.manual = false
+      if (auth.phase === "signed_out" || auth.phase === "error" || auth.phase === "expired") await auth.start()
+      return
+    }
+    if (key === "learningEnabled") settings.learningEnabled = !settings.learningEnabled
+    else if (key === "microphone") {
+      const choice = await voice.choose(dialog, settings.microphone)
+      if (choice == null) return
+      settings.microphone = choice
+    } else if (key === "channel") {
+      const spec = blueprint.settings?.find(entry => entry.key === field)
+      if (!spec) return
+      const value = await dialog.PromptAsync({ title: spec.label, initial: settings.channel[spec.key] })
+      if (value == null) return
+      settings.channel[spec.key] = value.trim()
+    } else {
+      const value = await dialog.PromptAsync({ title: titles[key], initial: String(settings[key]) })
+      if (value == null) return
+      if (!/^\d+$/.test(value) || !allowed(key, Number(value))) {
+        state.message = "Choose a whole number within the allowed range."
+        return
+      }
+      settings[key] = Number(value)
+    }
+    if (!current()) return
+    await store.write("lists", state.lists)
+    if (ready()) tick.schedule()
+  }
+
+  async function run(work: () => Promise<void>) {
+    if (state.busy || !current()) return
+    if (!failed) state.message = ""
+    state.busy = true
+    redraw()
+    try { await work() } catch (problem) { if (!failed) error(problem) }
+    finally { state.busy = false; if (current()) redraw() }
+  }
+  const act = (action: Action, id?: string) => {
+    if (action === "open") layout.OpenPanel("main")
+    else if (!state.recording || action === "dictate") void run(() => perform(action, id))
+  }
+  editor.KeyPressed.Connect(key => {
+    if (key === "Escape") voice.cancel()
+    else if (editable()) act("dictate")
+  })
+  return { load, state, editable, dictate: () => act("dictate"), close: voice.cancel,
+    surface: (view: View) => Surface(ui, Tokens(view.dark), blueprint, state, auth, act, change, settingsView,
+      (key, field) => { if (!state.recording) void run(() => configure(key, field)) }),
+    dispose() { tick.dispose(); voice.cancel() },
+  }
+}
+
+export function mountPlugin(blueprint: Blueprint, adapter: Adapter) {
+  return plugin.defineWindow(ctx => {
+    const layout = ctx.GetService("Layout")
+    const sessions = ctx.GetService("Sessions")
+    const server = ctx.GetService("Server")
+    const signal = ctx.CreateSignal<[]>()
+    const team = teammate(ctx, blueprint.teammate)
+    let active: ReturnType<typeof session> | undefined
+    let generation = 0
+    let scope = ""
+    let disposed = false
+
+    function redraw() {
+      if (disposed) return
+      team.badge(active?.state.items.filter(row => row.state === "pending").length ?? 0)
+      signal.Fire()
+    }
+    const auth = Grant(blueprint, ctx.GetService("Secrets"), ctx.GetService("Http"), loopback(ctx.GetService("Process")),
+      url => ctx.GetService("System").OpenExternal(url), () => route(false))
+
+    function route(force: boolean) {
+      if (disposed) return
+      const routed = sessions.Routed()
+      const local = routed && server.IsLocal() && routed.directory
+      const next = local ? JSON.stringify([routed.serverId, routed.directory, routed.id, auth.phase === "ready" ? auth.workspace : ""]) : ""
+      if (!force && next === scope) return redraw()
+      scope = next
+      const id = ++generation
+      active?.dispose()
+      active = undefined
+      if (routed && local) {
+        function current() {
+          if (disposed || generation !== id) return false
+          const now = sessions.Routed()
+          return !!now && server.IsLocal() && now.id === routed?.id && now.directory === routed.directory && now.serverId === routed.serverId
+        }
+        active = session(ctx, blueprint, adapter, auth, routed, current, redraw, () => route(true))
+        void active.load()
+      }
+      redraw()
+    }
+    function render(view: View, part: "panel" | "sidebar") {
+      signal.Version()
+      return active ? active.surface(view)[part]() : ui.text("Open a local session to review drafts.", { color: Tokens(view.dark).secondary })
+    }
+    ctx.AddPanel({ id: "main", title: blueprint.name, description: blueprint.role, icon: "speech-bubble",
+      width: tokens.panel.width, render: view => render(view, "panel"), onClose: () => active?.close() })
+    ctx.AddSlot({ id: "sidebar", at: "sidebar.section", render: view => render(view, "sidebar") })
+    ctx.AddCommand({ id: "open", title: blueprint.name, group: blueprint.name, section: "session", requiresSession: true,
+      bind: blueprint.shortcut, slash: { name: blueprint.slash.slice(1) }, run: () => layout.TogglePanel("main") })
+    ctx.AddCommand({ id: "dictate", title: `Dictate in ${blueprint.name}`, group: blueprint.name, section: "session",
+      requiresSession: true, bind: "mod+alt+m", editable: true, enabled: () => !!active?.editable(), run: () => active?.dictate() })
+    sessions.RoutedChanged.Connect(() => route(false))
+    ctx.Disposing.Connect(() => { disposed = true; active?.dispose(); team.dispose(); auth.dispose() })
+    route(true)
+    void auth.restore()
+  })
+}
