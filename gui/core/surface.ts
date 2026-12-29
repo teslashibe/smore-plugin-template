@@ -19,7 +19,7 @@ export interface ViewState {
 }
 
 export type Action = "open" | "signIn" | "paste" | "reopen" | "cancel" | "choose" | "manual" | "tick" |
-  "setup" | "saveList" | "select" | "skip" | "draft" | "send" | "learn" | "receipt" | "dictate" | "reload" | "new"
+  "setup" | "saveList" | "select" | "skip" | "draft" | "send" | "learn" | "receipt" | "dictate" | "reload" | "new" | "withdraw"
 
 export function visible(items: Item[], filter: Filter) {
   return items.filter(item => {
@@ -36,7 +36,7 @@ const labels = {
 }
 
 export function Surface(ui: UiLibrary, t: Palette, blueprint: Blueprint, state: ViewState,
-                        auth: { phase: Phase; message: string; workspace: string; waiting: boolean },
+                        auth: { phase: Phase; message: string; workspace: string; waiting: boolean; removalFailed?: boolean },
                         run: (action: Action, id?: string) => void, change: (page: Page, filter: Filter) => void,
                         settings: typeof settingsView, configure: (key: Setting, field?: string) => void) {
   const { space, type } = t
@@ -62,6 +62,10 @@ export function Surface(ui: UiLibrary, t: Palette, blueprint: Blueprint, state: 
   }
 
   function gate() {
+    if (auth.removalFailed) return card([
+      title("Saved sign-in still present"), note(auth.message),
+      row(button("cancel", "Retry removal", true), button("manual", "Review locally")),
+    ])
     if (auth.phase === "waiting") return card([
       title("Finish sign-in in your browser"), note(auth.message || "Return here after approving access."),
       row(button("reopen", "Open again", true, !auth.waiting), button("paste", "Paste return address", false, !auth.waiting)),
@@ -79,7 +83,7 @@ export function Surface(ui: UiLibrary, t: Palette, blueprint: Blueprint, state: 
     const items = visible(state.items, state.filter)
     return ui.col({ w: "full", gap: space.s }, [
       row(button("tick", "Tick now", true, !live), button("setup", "Set up lists"), button("new", "Local draft")),
-      state.setup ? card([title("Lists to watch"), note("Use one entry per line."),
+      state.setup ? card([title("Lists to watch"), note(blueprint.listHelp || "Use one entry per line."),
         ui.field({ editor: state.sources, label: "Lists", multiline: true, readOnly: busy, w: "full" }),
         row(button("saveList", "Save lists", true), button("setup", "Cancel"))]) : null,
       ui.segmented({ value: state.filter, items: ["New", "Replied", "Skipped", "All"].map(id => ({ id, label: id })),
@@ -106,11 +110,14 @@ export function Surface(ui: UiLibrary, t: Palette, blueprint: Blueprint, state: 
         minH: t.panel.minEditorHeight, readOnly: frozen || busy, placeholder: "Write or dictate a message…",
         keys: ["Mod+Alt+M", "Escape"] }),
       frozen ? null : row(button("dictate", state.recording ? "Stop dictation" : "Dictate"),
-        button("draft", "Suggest a draft", false, local), button("skip", "Skip")),
+        button("draft", item.suggestion ? "Check suggestion" : "Suggest a draft", false, local), button("skip", "Skip")),
       local ? note("Local draft. Nothing will be sent.") : null,
       !frozen && !local ? button("send", "Review before sending", true, !item.body.trim()) : null,
       check ? button("receipt", "Check receipt", false, !live) : null,
-      item.state === "sent" && state.lists.settings.learningEnabled && !learned ? button("learn", "Use this message for learning") : null,
+      item.withdrawal ? note(item.withdrawal) : item.state === "sent" && item.fields.withdraw === "true" && !local ?
+        button("withdraw", "Withdraw invitation") : null,
+      item.state === "sent" && item.fields.learn !== "false" && state.lists.settings.learningEnabled && !learned ?
+        button("learn", "Use this message for learning") : null,
     ])
   }
 

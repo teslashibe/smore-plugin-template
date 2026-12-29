@@ -5,7 +5,7 @@ export function merge(saved: Item[], sources: Source[]): Item[] {
   for (const source of sources) {
     if (!source.id.trim() || !Number.isFinite(source.timestamp)) continue
     const old = rows.get(source.id)
-    if (old && (old.timestamp >= source.timestamp || old.approval || old.body || old.state !== "pending")) continue
+    if (old && (old.timestamp >= source.timestamp || old.approval || old.body || old.edited || old.suggestion || old.state !== "pending")) continue
     rows.set(source.id, { id: source.id, title: source.title, timestamp: source.timestamp,
       fields: { ...source.fields }, context: source.context, state: "pending", body: "" })
   }
@@ -19,6 +19,34 @@ interface Files {
 }
 
 type Disk = Pick<WorkspaceService, "ReadFileAsync" | "WriteFileAsync" | "StatAsync">
+
+function valid(value: Files[keyof Files], kind: keyof Files) {
+  const text = (s: unknown) => typeof s === "string"
+  if (kind === "lists") {
+    const data = value as Lists
+    return Array.isArray(data?.sources) && data.sources.every(text) && !!data.settings &&
+      typeof data.settings === "object" && !Array.isArray(data.settings)
+  }
+  if (!Array.isArray(value)) return false
+  if (kind === "voice") {
+    const samples = value as Sample[]
+    return samples.every(s => s && text(s.key) && s.key && text(s.body) && s.body.trim()) &&
+      new Set(samples.map(s => s.key)).size === samples.length
+  }
+  const items = value as Item[]
+  const states = ["pending", "skipped", "checking", "queued", "submitted", "sent", "blocked"]
+  return items.every(row => row && text(row.id) && row.id.trim() && text(row.title) && text(row.context) &&
+    Number.isFinite(row.timestamp) && text(row.body) && row.fields && typeof row.fields === "object" &&
+    !Array.isArray(row.fields) && Object.values(row.fields).every(text) && states.includes(row.state) &&
+    (row.receiptId === undefined || text(row.receiptId)) && (row.detail === undefined || text(row.detail)) &&
+    (row.edited === undefined || typeof row.edited === "boolean") &&
+    (row.withdrawal === undefined || text(row.withdrawal)) &&
+    (row.suggestion === undefined || (row.suggestion && text(row.suggestion.id) && text(row.suggestion.platform) &&
+      text(row.suggestion.type) && Number.isFinite(row.suggestion.after))) &&
+    (row.state === "pending" || row.state === "skipped" ? row.approval === undefined :
+      row.approval && text(row.approval.key) && row.approval.key && text(row.approval.preview) && row.approval.body === row.body)) &&
+    new Set(items.map(row => row.id)).size === items.length
+}
 
 export function Ledger(disk: Disk, plugin: string, session: string, current: () => boolean) {
   if (!/^smore-[a-z0-9-]+$/.test(plugin) || !session) throw new Error("Missing session")
@@ -34,7 +62,8 @@ export function Ledger(disk: Disk, plugin: string, session: string, current: () 
     const file = path(kind)
     const stat = await disk.StatAsync(file)
     check()
-    if (!stat.exists) return { sessions: {} as Record<string, unknown>, version: "" }
+    if (stat.exists === false) return { sessions: {} as Record<string, unknown>, version: "" }
+    if (!stat.exists || stat.isDir) throw new Error("Cannot inspect drafts")
     const result = await disk.ReadFileAsync(file)
     check()
     if (result.error || !result.text) throw new Error("Couldn’t read drafts")
@@ -52,18 +81,18 @@ export function Ledger(disk: Disk, plugin: string, session: string, current: () 
     versions.set(kind, version)
     if (!version) return fallback
     const value = sessions[session] as Files[K]
-    if (kind === "lists" ? !Array.isArray((value as Lists)?.sources) : !Array.isArray(value)) {
-      throw new Error("Invalid saved data")
-    }
+    if (!valid(value, kind)) throw new Error("Invalid saved data")
     return value
   }
 
   function write<K extends keyof Files>(kind: K, value: Files[K]) {
     const version = JSON.stringify(value)
     const result = pending.then(async () => {
+      const data = JSON.parse(version)
+      if (!valid(data, kind)) throw new Error("Invalid saved data")
       const file = await snapshot(kind)
       if (file.version !== versions.get(kind)) throw new Error("Saved drafts changed. Reload before continuing.")
-      file.sessions[session] = JSON.parse(version)
+      file.sessions[session] = data
       check()
       const saved = await disk.WriteFileAsync(path(kind), JSON.stringify({ version: 1, sessions: file.sessions }), { createDirs: true })
       if (!saved.ok) throw new Error("Couldn’t save changes")

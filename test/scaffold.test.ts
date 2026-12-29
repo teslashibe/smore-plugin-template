@@ -1,6 +1,6 @@
 import { test, expect, mock } from "bun:test"
 import { execFileSync } from "node:child_process"
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { tmpdir } from "node:os"
 import { blueprint } from "../gui/blueprint.ts"
@@ -171,6 +171,18 @@ test("Camp sync checks the committed source, byte parity, notices and comments w
     expect(once).toContain("MIT License")
     sync()
     expect(read(notice)).toBe(once)
+    const ignored = join(repo, "gui/ignored.ts")
+    writeFileSync(join(repo, ".git/info/exclude"), "gui/ignored.ts\n")
+    writeFileSync(ignored, "export const test = true\n")
+    expect(() => sync()).toThrow(/Commit/)
+    rmSync(ignored)
+    const link = join(temp, "elsewhere")
+    linkSync(join(target, "init.ts"), link)
+    expect(() => sync()).toThrow(/Review/)
+    rmSync(link)
+    mkdirSync(join(repo, "gui/node_modules"))
+    expect(() => sync()).toThrow(/dependency/)
+    rmSync(join(repo, "gui/node_modules"), { recursive: true })
     writeFileSync(join(repo, "gui/init.ts"), "// refused")
     expect(sync).toThrow(/comment/)
     writeFileSync(join(repo, "gui/init.ts"), "export const changed = true\n")

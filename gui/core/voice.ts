@@ -1,7 +1,7 @@
-import type { Item, Sample, Settings } from "./types"
+import type { Adapter, Contract, Item, Sample, Settings, Writing } from "./types"
 
 export function learn(samples: Sample[], item: Item, settings: Settings) {
-  if (!settings.learningEnabled || item.state !== "sent" || !item.approval?.key ||
+  if (!settings.learningEnabled || item.fields.learn === "false" || item.state !== "sent" || !item.receiptId || !item.approval?.key ||
       item.body !== item.approval.body || !item.body.trim() || samples.some(s => s.key === item.approval?.key)) return false
   samples.push({ key: item.approval.key, body: item.body })
   return true
@@ -10,6 +10,42 @@ export function learn(samples: Sample[], item: Item, settings: Settings) {
 export function examples(samples: Sample[], settings: Settings) {
   if (!settings.learningEnabled || samples.length < settings.learningThreshold) return []
   return samples.slice(-10).map(s => s.body)
+}
+
+function style(text: string) {
+  const words = text.trim().split(/\s+/).length
+  return [Math.log(words), (text.match(/[?!]/g) ?? []).length, (text.match(/\n/g) ?? []).length,
+    (text.match(/[,;:]/g) ?? []).length / words]
+}
+
+function choose(options: string[], samples: readonly string[]) {
+  if (!samples.length) return options[0]
+  const mean = samples.map(style).reduce((a, b) => a.map((n, i) => n + b[i])).map(n => n / samples.length)
+  const distance = (text: string) => style(text).reduce((sum, n, i) => sum + Math.abs(n - mean[i]), 0)
+  return options.sort((a, b) => distance(a) - distance(b))[0]
+}
+
+export async function suggest(api: Contract, adapter: Adapter, item: Item, samples: readonly string[]) {
+  const pending = item.suggestion
+  if (pending && Date.now() < pending.after) return { pending, message: "Still writing. Check again shortly." }
+  const draft = pending ? await api.call<Writing>("smore_get_draft", { draft_id: pending.id }) :
+    await adapter.draft(api, item, samples)
+  if (typeof draft === "string") return { text: draft }
+  if (!draft?.draft_id || !draft.type || !draft.platform ||
+      (pending && (pending.id !== draft.draft_id || pending.type !== draft.type || pending.platform !== draft.platform))) {
+    throw new Error("Unrecognized draft")
+  }
+  if (draft.state === "failed") return { message: "No suggestion was available. Your draft is unchanged." }
+  if (draft.state === "ready" && Array.isArray(draft.options)) {
+    const options = draft.options.filter(option => option.facts?.local_check === "pass" &&
+      option.claims?.status !== "fail" && typeof option.body === "string" && option.body.trim())
+    if (options.length) return { text: choose(options.map(option => option.body), samples) }
+    return { message: "No suggestion passed the checks. Your draft is unchanged." }
+  }
+  if (!["queued", "writing", "ready"].includes(draft.state)) throw new Error("Unrecognized draft")
+  const after = Date.now() + Math.max(0, draft.poll_after_s ?? 0) * 1000
+  return { pending: { id: draft.draft_id, type: draft.type, platform: draft.platform, after },
+    message: "Suggestion requested. Check it here when ready." }
 }
 
 function encode(bytes: Uint8Array) {
@@ -47,7 +83,10 @@ export function Voice(audio: AudioService, server: ServerService, directory: str
         const handle = await audio.StartCaptureAsync({ deviceId: deviceId || undefined, format: "wav",
           sampleRate: 16000, channels: 1, maxSeconds: 60 })
         if (!handle) throw new Error()
-        if (!active() || take !== next) handle.Cancel()
+        if (!active() || take !== next) {
+          handle.Cancel()
+          if (take === next) take = undefined
+        }
         else take.handle = handle
         return
       }

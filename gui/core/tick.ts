@@ -11,8 +11,18 @@ export function Tick(api: Contract, adapter: Adapter, lists: Lists, current: () 
   async function discover() {
     await api.tools()
     if (!active()) return
+    const setup = JSON.stringify(lists)
     const rows = await adapter.discover(api, lists)
-    if (active()) await commit(rows.sort((a, b) => b.timestamp - a.timestamp).slice(0, lists.settings.maxItemsPerTick))
+    if (!active() || JSON.stringify(lists) !== setup) return
+    const seen = new Set<string>()
+    const latest: Source[] = []
+    for (const row of rows.sort((a, b) => b.timestamp - a.timestamp)) {
+      if (seen.has(row.id) || !row.id.trim() || !Number.isFinite(row.timestamp)) continue
+      latest.push(row)
+      seen.add(row.id)
+      if (latest.length >= lists.settings.maxItemsPerTick) break
+    }
+    await commit(latest)
   }
 
   function now() {

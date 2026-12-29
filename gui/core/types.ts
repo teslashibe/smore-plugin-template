@@ -20,6 +20,7 @@ export interface Blueprint {
   shortcut: string
   scopes: string[]
   requiredTools: string[]
+  listHelp?: string
   settings?: { key: string; label: string; initial: string }[]
   teammate?: Teammate
   developmentOrigin?: string
@@ -51,6 +52,9 @@ export interface Receipt {
 export interface Item extends Source {
   state: "pending" | "skipped" | Receipt["state"]
   body: string
+  edited?: boolean
+  suggestion?: { id: string; platform: string; type: string; after: number }
+  withdrawal?: string
   approval?: { key: string; preview: string; body: string }
   receiptId?: string
   detail?: string
@@ -77,12 +81,23 @@ export interface Contract {
 }
 
 export interface Adapter {
+  setup?(api: Contract, sources: string[], confirm: (notice: string) => Promise<boolean>): Promise<boolean>
   discover(api: Contract, lists: Lists): Promise<Source[]>
-  validate(api: Contract, item: Item, settings: Settings): Promise<string | undefined>
+  validate(api: Contract, item: Item, settings: Settings): Promise<string | { notice: string } | undefined>
   preview(item: Item): string
   dispatch(api: Contract, item: Item, key: string): Promise<Receipt>
   receipt(api: Contract, item: Item): Promise<Receipt>
-  draft(api: Contract, item: Item, examples: readonly string[]): Promise<string>
+  draft(api: Contract, item: Item, examples: readonly string[]): Promise<string | Writing>
+  withdraw?(api: Contract, item: Item, key: string): Promise<string>
+}
+
+export interface Writing {
+  draft_id: string
+  platform: string
+  type: string
+  state: string
+  poll_after_s: number | null
+  options?: { body: string; facts: { local_check: string }; claims?: { status: string } }[]
 }
 
 export interface RpcRequest {
@@ -102,7 +117,7 @@ export interface Session {
   readonly revision: number
   readonly scopes: readonly string[]
   readonly workspace: string
-  post(request: RpcRequest, key?: string): Promise<Result>
+  post(request: RpcRequest, key?: string, current?: () => boolean): Promise<Result>
 }
 
 export type Failure = "missing_scope" | "account_forbidden" | "credits_exhausted" | "rate_limited" | "signed_out" | "offline" | "invalid_response"

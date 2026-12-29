@@ -22,17 +22,22 @@ export function syncCamp(root: string, camp: string) {
   const plugins = join(desktop, "plugins")
   const target = join(plugins, id)
   const notice = join(desktop, "THIRD_PARTY_NOTICES.md")
-  if (realpathSync(plugins) !== plugins || !lstatSync(notice).isFile()) throw new Error("Invalid Camp checkout")
+  const noticeInfo = lstatSync(notice)
+  if (realpathSync(plugins) !== plugins || !noticeInfo.isFile() || noticeInfo.nlink !== 1) throw new Error("Invalid Camp checkout")
   const names = files(source)
+  if (!names.includes("core/runtime.ts") || !names.includes("init.ts")) throw new Error("Expected a sidebar plugin")
   if (lstatSync(target, { throwIfNoEntry: false })) {
     const previous = files(target)
-    if (previous.some(name => !names.includes(name)) || !existsSync(join(target, "plugin.toml")) ||
+    if (previous.some(name => !names.includes(name) || lstatSync(join(target, name)).nlink !== 1) ||
+        !previous.includes("core/runtime.ts") || !existsSync(join(target, "plugin.toml")) ||
         (Bun.TOML.parse(readFileSync(join(target, "plugin.toml"), "utf8")) as { id: string }).id !== id) {
       throw new Error("Review existing plugin files before syncing")
     }
   }
   const git = (...args: string[]) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim()
   if (realpathSync(git("rev-parse", "--show-toplevel")) !== realpathSync(root) ||
+      git("ls-tree", "-r", "--name-only", "-z", "HEAD", "--", "gui", "package.json", "LICENSE").split("\0").sort().join("\0") !==
+        ["", "LICENSE", "package.json", ...names.map(name => `gui/${name}`)].sort().join("\0") ||
       git("status", "--porcelain", "--untracked-files=all", "--", "gui", "package.json", "LICENSE")) {
     throw new Error("Commit the plugin before syncing")
   }

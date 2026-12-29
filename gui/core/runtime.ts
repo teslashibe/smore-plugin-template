@@ -7,7 +7,7 @@ import { Contract, Refusal } from "./contract"
 import { Ledger, merge } from "./ledger"
 import { Guard, locked, skip, reconcile } from "./guard"
 import { Tick } from "./tick"
-import { Voice, examples, learn } from "./voice"
+import { Voice, examples, learn, suggest } from "./voice"
 import { Settings, allowed, titles, settingsView, type Setting } from "./settings"
 import { Surface, type ViewState, type Action } from "./surface"
 import { Tokens, tokens } from "./tokens"
@@ -58,7 +58,7 @@ function session(ctx: WindowContext, blueprint: Blueprint, adapter: Adapter, aut
   const scope = JSON.stringify([route.serverId, route.directory, route.id, auth.workspace])
   const store = Ledger(ctx.GetService("Workspace"), blueprint.id, scope, current)
   const ready = () => current() && auth.phase === "ready"
-  const client = Contract(blueprint, Transport(auth))
+  const client = Contract(blueprint, Transport(auth, current))
   const api: API = {
     async tools() {
       if (!current()) throw new Refusal("signed_out")
@@ -90,10 +90,15 @@ function session(ctx: WindowContext, blueprint: Blueprint, adapter: Adapter, aut
     state.message = "Saved data changed or couldn’t be read or written. Copy any unsaved text before reloading."
     redraw()
   }
-  async function save() {
+  async function persist(kind: "lists" | "queue" | "voice") {
     if (failed) throw new Error()
-    try { await store.write("queue", state.items) } catch (problem) { storageError(); throw problem }
+    try {
+      if (kind === "queue") await store.write("queue", state.items)
+      else if (kind === "lists") await store.write("lists", state.lists)
+      else await store.write("voice", state.samples)
+    } catch (problem) { storageError(); throw problem }
   }
+  const save = () => persist("queue")
   const guard = Guard(api, adapter, save, () => ready() && !failed)
   const tick = Tick(api, adapter, state.lists, () => ready() && !failed, async rows => {
     state.items = merge(state.items, rows)
@@ -108,6 +113,9 @@ function session(ctx: WindowContext, blueprint: Blueprint, adapter: Adapter, aut
       state.lists.sources = lists.sources
       state.items = await store.read("queue", [])
       state.samples = await store.read("voice", [])
+      const confirmed = new Map(state.items.filter(row => row.state === "sent" && row.receiptId && row.approval)
+        .map(row => [row.approval!.key, row.body]))
+      if (state.samples.some(s => confirmed.get(s.key) !== s.body)) throw new Error("Unverified learning data")
       if (current() && ready()) tick.schedule()
     } catch {
       storageError()
@@ -121,6 +129,11 @@ function session(ctx: WindowContext, blueprint: Blueprint, adapter: Adapter, aut
     const row = item()
     if (!current() || !row || locked(row) || editor.Text() === row.body) return
     row.body = editor.Text()
+    row.edited = true
+    if (row.suggestion) {
+      delete row.suggestion
+      delete row.detail
+    }
     void save().catch(storageError)
     redraw()
   }
@@ -158,7 +171,7 @@ function session(ctx: WindowContext, blueprint: Blueprint, adapter: Adapter, aut
     if (action === "manual") { state.manual = true; return }
     if (action === "signIn") { state.manual = false; return auth.start() }
     if (action === "reopen") return auth.reopen()
-    if (action === "cancel") return auth.phase === "workspace" ? auth.signOut() : auth.cancel()
+    if (action === "cancel") return auth.phase === "workspace" || auth.removalFailed ? auth.signOut() : auth.cancel()
     if (action === "paste") {
       const url = await dialog.PromptAsync({ title: "Paste the complete return address", secret: true })
       if (url && current()) await auth.accept(url)
@@ -182,8 +195,13 @@ function session(ctx: WindowContext, blueprint: Blueprint, adapter: Adapter, aut
       return
     }
     if (action === "saveList") {
-      state.lists.sources = [...new Set(state.sources.Text().split(/\r?\n/).map(s => s.trim()).filter(Boolean))]
-      await store.write("lists", state.lists)
+      const sources = [...new Set(state.sources.Text().split(/\r?\n/).map(s => s.trim()).filter(Boolean))]
+      if (ready() && adapter.setup && !await adapter.setup(api, sources, body => dialog.ConfirmAsync({
+        title: "Update watched lists?", body, confirmLabel: "Update lists", cancelLabel: "Keep editing",
+      }))) return
+      if (!current()) return
+      state.lists.sources = sources
+      await persist("lists")
       state.setup = false
       return
     }
@@ -213,11 +231,19 @@ function session(ctx: WindowContext, blueprint: Blueprint, adapter: Adapter, aut
     if (!ready() || row.fields.local === "true") return
     if (action === "draft" && !locked(row)) {
       const before = row.body
-      const draft = await adapter.draft(api, row, examples(state.samples, settings))
-      if (ready() && row === item() && before === row.body && !locked(row) && draft) {
-        editor.SetText(draft)
-        update()
+      const draft = await suggest(api, adapter, row, examples(state.samples, settings))
+      const same = () => ready() && row === item() && before === row.body && !locked(row)
+      if (!same()) return
+      row.suggestion = draft.pending
+      row.detail = draft.message
+      if (draft.text && draft.text !== before && await dialog.ConfirmAsync({
+        title: "Use this suggestion?", body: `Check the names, numbers and claims before sending.\n\n${draft.text}`,
+        confirmLabel: "Use suggestion", cancelLabel: "Keep my text",
+      }) && same()) {
+        editor.SetText(draft.text)
+        return update()
       }
+      if (same()) await save()
     }
     if (action === "send") {
       const problem = await guard.send(row, settings, body => dialog.ConfirmAsync({
@@ -227,13 +253,22 @@ function session(ctx: WindowContext, blueprint: Blueprint, adapter: Adapter, aut
       else if (row.approval) await check(row)
     }
     if (action === "receipt") await check(row)
-    if (action === "learn" && learn(state.samples, row, settings)) await store.write("voice", state.samples)
+    if (action === "withdraw") await guard.withdraw(row, body => dialog.ConfirmAsync({
+      title: "Withdraw this invitation and stop future invitations?",
+      body: `This permanently stops invitations to this person from this workspace.\n\n${body}`,
+      confirmLabel: "Withdraw and stop", cancelLabel: "Keep invitation",
+    }))
+    if (action === "learn" && learn(state.samples, row, settings)) await persist("voice")
   }
 
   async function configure(key: Setting, field?: string) {
     const settings = state.lists.settings
     if (key === "signOut") return auth.signOut()
     if (key === "workspace") {
+      if (auth.removalFailed) {
+        state.manual = false
+        return
+      }
       if (ready()) {
         const ok = await dialog.ConfirmAsync({ title: "Switch workspace?", body: "Sign out here, then approve another workspace in your browser." })
         if (!ok || !current()) return
@@ -243,6 +278,7 @@ function session(ctx: WindowContext, blueprint: Blueprint, adapter: Adapter, aut
       if (auth.phase === "signed_out" || auth.phase === "error" || auth.phase === "expired") await auth.start()
       return
     }
+    if (failed) return storageError()
     if (key === "learningEnabled") settings.learningEnabled = !settings.learningEnabled
     else if (key === "microphone") {
       const choice = await voice.choose(dialog, settings.microphone)
@@ -264,7 +300,7 @@ function session(ctx: WindowContext, blueprint: Blueprint, adapter: Adapter, aut
       settings[key] = Number(value)
     }
     if (!current()) return
-    await store.write("lists", state.lists)
+    await persist("lists")
     if (ready()) tick.schedule()
   }
 

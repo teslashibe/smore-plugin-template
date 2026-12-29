@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import { Ledger, merge } from "../gui/core/ledger.ts"
 import { Guard, locked, skip, reconcile } from "../gui/core/guard.ts"
 import { Tick } from "../gui/core/tick.ts"
-import { Voice, learn, examples } from "../gui/core/voice.ts"
+import { Voice, learn, examples, suggest } from "../gui/core/voice.ts"
 import { Settings, settingsView } from "../gui/core/settings.ts"
 import { Surface, visible, type ViewState } from "../gui/core/surface.ts"
 import { tokens, Tokens } from "../gui/core/tokens.ts"
@@ -42,6 +42,8 @@ test("the ledger deduplicates canonical ids without replacing a review, decision
   assert.deepEqual(result.slice(1), old)
   const injected = { ...source("external"), state: "sent", body: "unreviewed", approval: { key: "untrusted" } }
   assert.deepEqual(merge([], [injected]), [{ ...source("external"), state: "pending", body: "" }])
+  const cleared = { ...pending(), edited: true, body: "" }
+  assert.equal(merge([cleared], [source("one", 200)])[0], cleared)
 })
 
 test("workspace storage serializes writes, preserves other sessions and refuses stale or damaged data", async () => {
@@ -65,6 +67,15 @@ test("workspace storage serializes writes, preserves other sessions and refuses 
   await first.write("voice", [{ key: "confirmed", body: "Saved" }])
   assert.deepEqual([...files.keys()], ["queue", "lists", "voice"].map(s => `.opencode/smore-example-${s}.json`))
   const path = ".opencode/smore-example-queue.json"
+  const safe = files.get(path)!
+  for (const bad of [[null], [pending(), pending()], [{ ...pending(), state: "sent" }], [{ ...pending(), fields: { id: 8 } }]]) {
+    files.set(path, JSON.stringify({ version: 1, sessions: { session1: bad } }))
+    await assert.rejects(() => first.read("queue", []), /Invalid saved data/)
+  }
+  files.set(path, safe)
+  await first.read("queue", [])
+  await assert.rejects(() => first.write("queue", [pending(), pending()]), /Invalid saved data/)
+  assert.equal(files.get(path), safe)
   files.set(path, files.get(path)!.replace("Recipient b", "External change"))
   await assert.rejects(() => first.write("queue", []), /changed/)
   files.set(path, "{")
@@ -111,6 +122,20 @@ test("a tick completing after navigation never commits to another session", asyn
   await tick.now()
 })
 
+test("ticks count distinct items and drop results when the watched list changes", async () => {
+  const lists = { settings: Settings(blueprint, { maxItemsPerTick: 2 }), sources: ["first"] }
+  const seen: string[][] = []
+  const channel = adapter({ async discover() {
+    if (seen.length) lists.sources = ["second"]
+    return [source("duplicate", 7), source("other", 3), source("duplicate", 9)]
+  } })
+  const tick = Tick(api, channel, lists, () => true, async items => { seen.push(items.map(row => row.id)) },
+    () => ({ cancel() {} }), error => { throw error })
+  await tick.now()
+  await tick.now()
+  assert.deepEqual(seen, [["duplicate", "other"]])
+})
+
 test("empty, skipped, canceled, changed and invalid drafts never dispatch", async () => {
   let sends = 0
   const channel = adapter({ async dispatch() { sends++; return { state: "sent" } } })
@@ -143,6 +168,61 @@ test("a delivery lock must persist before dispatch, and a failed save sends noth
   assert.equal(sends, 0)
 })
 
+test("the preflight notice is part of the approval, and withdrawing needs its own durable confirmation", async () => {
+  const row = pending()
+  row.fields.withdraw = "true"
+  let saved = ""
+  let calls = 0
+  const channel = adapter({
+    async validate() { return { notice: "Review these rules first." } },
+    async withdraw(_client, approved, key) {
+      assert.equal(key, approved.approval?.key + ":withdraw")
+      assert.match(JSON.parse(saved).withdrawal, /uncertain/)
+      calls++
+      throw new Error("unavailable")
+    },
+  })
+  const guard = Guard(api, channel, async () => { saved = JSON.stringify(row) }, () => true)
+  let preview = ""
+  await guard.send(row, Settings(blueprint), async value => { preview = value; return true })
+  assert.equal(preview, `Review these rules first.\n\n${row.title}\n${row.body}`)
+  assert.equal(row.approval?.preview, preview)
+  await guard.withdraw(row, async () => assert.fail("not delivered"))
+  reconcile(row, { state: "sent", receiptId: "batch" })
+  await guard.withdraw(row, async () => false)
+  assert.equal(row.withdrawal, undefined)
+  await assert.rejects(() => guard.withdraw(row, async value => value === preview))
+  await guard.withdraw(row, async () => assert.fail("locked"))
+  assert.equal(calls, 1)
+  assert.equal(row.state, "sent")
+})
+
+test("suggestions are checked by id on demand and selected locally from passing options", async () => {
+  let writes = 0
+  const job = { draft_id: "job", type: "reply", platform: "example", state: "writing", poll_after_s: 0 }
+  const channel = adapter({ async draft() { writes++; return job } })
+  const row = pending()
+  const request = await suggest(api, channel, row, [])
+  assert.equal(request.pending?.id, "job")
+  row.suggestion = request.pending
+  const answer = { ...job, state: "ready", options: [
+    { body: "Wrong", facts: { local_check: "fail" } },
+    { body: "A much longer question about the next steps?", facts: { local_check: "pass" } },
+    { body: "Thanks", facts: { local_check: "pass" } },
+  ] }
+  const client: Contract = { ...api, async call<T>(name: string, input: Record<string, unknown>) {
+    assert.equal(name, "smore_get_draft")
+    assert.deepEqual(input, { draft_id: "job" })
+    return answer as T
+  } }
+  assert.equal((await suggest(client, channel, row, [])).text, answer.options[1].body)
+  assert.equal((await suggest(client, channel, row, ["Hi"])).text, "Thanks")
+  answer.draft_id = "another"
+  await assert.rejects(() => suggest(client, channel, row, []))
+  assert.equal(writes, 1)
+  assert.equal(row.body, "Reviewed words")
+})
+
 test("a lost send response stays locked across reloads; only a receipt can advance it", async () => {
   let calls = 0
   let saved = ""
@@ -165,6 +245,7 @@ test("a lost send response stays locked across reloads; only a receipt can advan
   assert.equal(calls, 1)
   reconcile(restored, { state: "queued", receiptId: "approved" })
   reconcile(restored, { state: "sent", receiptId: "wrong" })
+  reconcile(restored, { state: "sent" })
   assert.equal(restored.state, "queued")
   reconcile(restored, { state: "submitted", receiptId: "approved" })
   reconcile(restored, { state: "queued" })

@@ -15,9 +15,14 @@ export function files(root: string) {
   const paths: string[] = []
   function walk(dir: string) {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      if (entry.name === ".git" || entry.name === "node_modules") continue
       const path = join(dir, entry.name)
       const name = relative(root, path)
+      if (entry.name === ".git" || entry.name === "node_modules") {
+        if (dir !== root || !lstatSync(join(root, "package.json"), { throwIfNoEntry: false })?.isFile()) {
+          throw new Error(`${name}: unexpected dependency or repository`)
+        }
+        continue
+      }
       if (entry.isSymbolicLink() || [".claude", ".cursor", ".codex"].includes(entry.name.toLowerCase())) {
         throw new Error(`${name}: prohibited path`)
       }

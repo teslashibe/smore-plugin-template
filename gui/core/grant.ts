@@ -55,7 +55,7 @@ class Callback(http.server.BaseHTTPRequestHandler):
         path = urlsplit(self.path)
         params = parse_qs(path.query, keep_blank_values=True)
         code = params.get("code", [])
-        valid = self.headers.get("Host") == host and self.path.startswith("/callback?") and not path.fragment and len(self.path) <= 4096 and params.get("state") == [state]
+        valid = self.headers.get_all("Host") == [host] and self.path.startswith("/callback?") and not path.fragment and len(self.path) <= 4096 and params.get("state") == [state]
         valid = valid and ((len(code) == 1 and re.fullmatch("[a-zA-Z0-9_-]{43}", code[0])) or "error" in params)
         self.send_response(200 if valid else 400)
         self.send_header("Content-Type", "text/plain; charset=utf-8")
@@ -81,7 +81,7 @@ export function loopback(process: ProcessService): Listen {
   return (accept, expire) => {
     let stopped = false
     let buffer = ""
-    const child = process.Spawn({ program: "openwork-python", args: ["-I", "-B", "-u", "-c", program], timeout: 610 })
+    const child = process.Spawn({ program: "openwork-python", args: ["-I", "-S", "-B", "-u", "-c", program], timeout: 610 })
     function stop() {
       stopped = true
       if (child.Running()) child.Kill()
@@ -147,6 +147,7 @@ export function Grant(blueprint: Blueprint, secrets: SecretsService, http: HttpS
   let revision = 0
   let writes = Promise.resolve()
   let message = ""
+  let removePending = false
 
   function show(next: Phase, text = "") {
     phase = next
@@ -166,9 +167,10 @@ export function Grant(blueprint: Blueprint, secrets: SecretsService, http: HttpS
 
   function save(value?: Credential) {
     const write = writes.then(async () => {
+      if (!secrets.Available()) throw new Error("Keychain unavailable")
       if (value) {
         if (!await secrets.SetAsync(key, JSON.stringify(value))) throw new Error("Keychain unavailable")
-      } else if (!await secrets.DeleteAsync(key) && await secrets.GetAsync(key)) {
+      } else if (!await secrets.DeleteAsync(key)) {
         throw new Error("Could not remove sign-in")
       }
     })
@@ -177,19 +179,25 @@ export function Grant(blueprint: Blueprint, secrets: SecretsService, http: HttpS
   }
 
   async function restore() {
+    if (removePending) return
     const attempt = revision
     try {
       if (!secrets.Available()) throw new Error()
       const raw = await secrets.GetAsync(key)
       if (attempt !== revision || !raw) return
       const data: Credential = JSON.parse(raw)
-      if (data.resource !== resource || !data.client || !data.access || !data.refresh || !Array.isArray(data.scopes) ||
+      if (data.resource !== resource || !validToken(data.client) || !validToken(data.access) || !validToken(data.refresh) ||
+          !Array.isArray(data.scopes) || !data.scopes.every(s => typeof s === "string") ||
           typeof data.workspace !== "string" || (data.workspace && !validWorkspace(data.workspace))) throw new Error()
       credential = data
       show(data.workspace ? "ready" : "workspace")
     } catch {
       if (attempt === revision) show("error", "Unlock your keychain to sign in.")
     }
+  }
+
+  function validToken(value: unknown): value is string {
+    return typeof value === "string" && /^[A-Za-z0-9._~-]{1,2048}$/.test(value)
   }
 
   async function token(client: string, params: Record<string, string>, workspace = "") {
@@ -200,8 +208,7 @@ export function Grant(blueprint: Blueprint, secrets: SecretsService, http: HttpS
     })
     const data = response.json
     if (!response.ok || data?.resource !== resource || data.token_type !== "Bearer" ||
-        typeof data.access_token !== "string" || !data.access_token || typeof data.refresh_token !== "string" ||
-        !data.refresh_token || typeof data.scope !== "string") throw new Error("Sign in again")
+        !validToken(data.access_token) || !validToken(data.refresh_token) || typeof data.scope !== "string") throw new Error("Sign in again")
     return { resource, client, access: data.access_token as string, refresh: data.refresh_token as string,
       scopes: (data.scope as string).split(/\s+/), workspace }
   }
@@ -221,12 +228,14 @@ export function Grant(blueprint: Blueprint, secrets: SecretsService, http: HttpS
       const grant = await token(request.client, { grant_type: "authorization_code", code,
         redirect_uri: request.redirect, code_verifier: request.verifier })
       if (attempt !== revision) return
+      credential = grant
       await save(grant)
       if (attempt !== revision) return
-      credential = grant
       show("workspace")
     } catch {
-      if (attempt === revision) show("error", "Sign-in failed. Check your connection and keychain.")
+      if (attempt !== revision) return
+      credential = undefined
+      show("error", "Sign-in failed. Check your connection and keychain.")
     }
   }
 
@@ -237,7 +246,7 @@ export function Grant(blueprint: Blueprint, secrets: SecretsService, http: HttpS
   }
 
   async function start() {
-    if (credential) return
+    if (credential || removePending) return
     const attempt = reset()
     show("waiting", "Opening sign-in…")
     try {
@@ -260,7 +269,7 @@ export function Grant(blueprint: Blueprint, secrets: SecretsService, http: HttpS
       })
       if (attempt !== revision) return
       const client = result.json?.client_id
-      if (!result.ok || !client) throw new Error()
+      if (!result.ok || !validToken(client)) throw new Error()
       const url = base + "/oauth/authorize?" + form({
         client_id: client, redirect_uri: redirect, response_type: "code", scope: blueprint.scopes.join(" "),
         resource, state: challenge.state, code_challenge: challenge.challenge, code_challenge_method: "S256",
@@ -297,10 +306,20 @@ export function Grant(blueprint: Blueprint, secrets: SecretsService, http: HttpS
     }
   }
 
+  async function forget(attempt: number) {
+    removePending = true
+    try {
+      await save()
+      removePending = false
+    } catch {
+      if (attempt === revision) show("error", "Unlock your keychain and retry removing the saved sign-in.")
+    }
+  }
+
   async function expire() {
-    reset()
+    const attempt = reset()
     show("expired", "Sign in again to continue.")
-    try { await save() } catch { show("error", "Unlock your keychain and sign out again.") }
+    await forget(attempt)
   }
 
   async function renew(previous: Credential) {
@@ -315,9 +334,9 @@ export function Grant(blueprint: Blueprint, secrets: SecretsService, http: HttpS
     }
   }
 
-  async function post(request: RpcRequest, idempotency?: string): Promise<Result> {
+  async function post(request: RpcRequest, idempotency?: string, active = () => true): Promise<Result> {
     const current = credential
-    if (!current?.workspace) return { status: 401 }
+    if (!active() || !current?.workspace) return { status: 401 }
     const attempt = revision
     const send = (grant: Credential) => http.FetchAsync({
       url: resource, method: "POST", timeout: 30, json: request,
@@ -325,13 +344,13 @@ export function Grant(blueprint: Blueprint, secrets: SecretsService, http: HttpS
         Accept: "application/json, text/event-stream", ...(idempotency ? { "Idempotency-Key": idempotency } : {}) },
     })
     let result = await send(current)
-    if (attempt !== revision) return { status: 401 }
+    if (!active() || attempt !== revision) return { status: 401 }
     if (result.status === 401 && phase === "ready") {
       if (current === credential) {
         refresh ??= renew(current).finally(() => { if (attempt === revision) refresh = undefined })
         await refresh
       }
-      if (!credential || attempt !== revision) return { status: 401 }
+      if (!active() || !credential || attempt !== revision) return { status: 401 }
       result = await send(credential)
       if (result.status === 401 && attempt === revision) await expire()
     }
@@ -342,9 +361,7 @@ export function Grant(blueprint: Blueprint, secrets: SecretsService, http: HttpS
     const previous = credential
     const attempt = reset()
     show("signed_out")
-    try { await save() } catch {
-      if (attempt === revision) show("error", "Unlock your keychain and sign out again.")
-    }
+    if (previous || removePending) await forget(attempt)
     if (!previous) return
     try {
       const metadata = await http.FetchAsync({ url: base + "/.well-known/oauth-authorization-server", timeout: 10 })
@@ -361,7 +378,8 @@ export function Grant(blueprint: Blueprint, secrets: SecretsService, http: HttpS
   }
 
   return { start, accept, reopen, restore, choose, signOut, post, dispose: reset,
-    cancel() { if (phase === "waiting") { reset(); show("signed_out") } },
+    cancel() { if (phase === "waiting") return signOut() },
+    get removalFailed() { return removePending && phase === "error" },
     get phase() { return phase }, get revision() { return revision }, get message() { return message },
     get waiting() { return !!pending }, get workspace() { return credential?.workspace ?? "" },
     get scopes() { return credential?.scopes.slice() ?? [] },

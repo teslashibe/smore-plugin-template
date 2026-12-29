@@ -11,7 +11,8 @@ export function skip(item: Item) {
 export function reconcile(item: Item, answer: Receipt) {
   if (!item.approval || !["checking", "queued", "submitted"].includes(item.state)) return
   if (!answer || !["checking", "queued", "submitted", "sent", "blocked"].includes(answer.state)) return
-  if (item.receiptId && answer.receiptId && item.receiptId !== answer.receiptId) return
+  if (item.receiptId && item.receiptId !== answer.receiptId) return
+  if (answer.state === "sent" && !answer.receiptId?.trim()) return
   if (answer.state === "queued" && item.state === "submitted") return
   item.state = answer.state
   item.receiptId = answer.receiptId ?? item.receiptId
@@ -29,13 +30,17 @@ export function Guard(api: Contract, adapter: Adapter, save: () => Promise<void>
     try {
       await api.tools()
       if (!unchanged()) return
-      const problem = await adapter.validate(api, item, settings)
-      if (problem || !unchanged()) return problem
-      const preview = adapter.preview(item)
-      if (!preview.includes(item.body) || !preview.includes(item.title)) return "Check the recipient and full message."
+      const review = await adapter.validate(api, item, settings)
+      if (typeof review === "string") return review
+      if (!unchanged()) return
+      const exact = adapter.preview(item)
+      if (!exact.includes(item.body) || !exact.includes(item.title)) return "Check the recipient and full message."
+      const preview = review ? `${review.notice}\n\n${exact}` : exact
       if (!await confirm(preview)) return
-      if (!unchanged() || preview !== adapter.preview(item)) return "The draft changed. Review it again."
+      if (!unchanged() || exact !== adapter.preview(item)) return "The draft changed. Review it again."
       const key = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`
+      delete item.suggestion
+      delete item.detail
       item.approval = { key, preview, body: item.body }
       item.state = "checking"
       const approved = JSON.stringify(item)
@@ -52,5 +57,22 @@ export function Guard(api: Contract, adapter: Adapter, save: () => Promise<void>
       reviewing.delete(item.id)
     }
   }
-  return { send }
+
+  async function withdraw(item: Item, confirm: (preview: string) => Promise<boolean>) {
+    if (!current() || !adapter.withdraw || item.fields.withdraw !== "true" || item.state !== "sent" ||
+        !item.approval || !item.receiptId || item.withdrawal || reviewing.has(item.id)) return
+    const before = JSON.stringify(item)
+    reviewing.add(item.id)
+    try {
+      if (!await confirm(item.approval.preview) || !current() || before !== JSON.stringify(item)) return
+      item.withdrawal = "Withdrawal is uncertain. Check the original invitation before taking any other action."
+      await save()
+      if (!current()) return
+      const result = await adapter.withdraw(api, JSON.parse(before), item.approval.key + ":withdraw")
+      if (!current()) return
+      item.withdrawal = result
+      await save()
+    } finally { reviewing.delete(item.id) }
+  }
+  return { send, withdraw }
 }

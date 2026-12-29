@@ -26,7 +26,8 @@ bun run verify
 The destination must be a new folder. The generator updates the package, manifest, command, shortcut, starter adapter and README. It copies the core and tests without Git history or dependencies.
 
 - Set the identity, minimum scopes, required tools and optional settings in `gui/blueprint.ts`. A teammate descriptor can include a static geometric `faceSvg`, jobs and a panel address of the form `smore-lake:main`. Only that descriptor, a registration handle and badge counts cross `camp.teammates`.
-- Implement `discover`, `validate`, `preview`, `dispatch`, `receipt` and `draft` in `gui/adapter.ts`. Discover stable canonical IDs, show the full destination and body in the preview, and use the provided idempotency key in the tool arguments and `api.call`. Only dispatch after approval. Receipts are read-only. Add fixtures in `test/adapter.test.ts`.
+- Implement `discover`, `validate`, `preview`, `dispatch`, `receipt` and `draft` in `gui/adapter.ts`. Discover stable canonical IDs, show the full destination and body in the preview, and use the provided idempotency key in the tool arguments and `api.call`. Return a validation message to block a send, or `{ notice }` to include relevant rules in the confirmation. Only dispatch after approval. Receipts are read-only and must include a matching receipt ID before a delivery counts as sent. Add fixtures in `test/adapter.test.ts`.
+- A channel may provide `setup` to ask before changing watched lists in the cloud. An adapter that supports `withdraw` can mark an invitation with `fields.withdraw = "true"` for a separate, confirmed withdrawal after delivery. Use `fields.learn = "false"` to exclude a category from learning.
 - From a generated checkout, update the vendored core with `bun run sync-core -- --from ../smore-plugin-template`. Inspect the diff and run `bun run verify` before committing.
 - From a committed plugin checkout, `bun run sync-camp -- ../smores-camp` copies `gui/` to `packages/desktop/plugins/<id>`, checks byte parity and records the source revision and license in the desktop notices. Run the Camp guardrails and plugin typecheck before submitting the bundle.
 
@@ -38,7 +39,7 @@ The default origin is `https://app.makesmores.com`. A development blueprint may 
 
 Reviews, watched lists, preferences and confirmed examples are local plaintext in `.opencode/<id>-queue.json`, `.opencode/<id>-lists.json` and `.opencode/<id>-voice.json`. Keep these files private and out of version control. The files separate sessions and workspaces. Auto-checks and learning start off. **Tick now** fetches items without sending. **Review before sending** asks for exact confirmation, saves a lock and makes one submission. If delivery is uncertain, use **Check receipt**. Never repeat a submission to check its outcome.
 
-`Mod+Alt+M` starts or stops dictation in Compose. Learning requires a verified sent message and an explicit choice to use it. After the configured threshold (100 by default), an on-demand draft can use up to ten recent confirmed examples. Disabling learning stops their use.
+`Mod+Alt+M` starts or stops dictation in Compose. Learning requires a verified sent message and an explicit choice to use it. After the configured threshold (100 by default), the sidebar uses up to ten recent confirmed examples to rank suggestions locally by length, punctuation and line breaks. Disabling learning stops their use. If a writing request returns a draft ID, **Check suggestion** reads that request again. Review the text and facts before choosing whether to use the suggestion.
 
 ## Verification
 

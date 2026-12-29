@@ -63,7 +63,7 @@ function fixture() {
     await grant.choose(space, api.tools)
     assert.equal(grant.phase, "ready")
   }
-  return { grant, api, vault, links, requests, options, ready,
+  return { grant, api, vault, links, requests, options, ready, secrets,
     stopped: () => stopped, expire: () => expire(), browser: (url: string) => accept(url) }
 }
 
@@ -178,6 +178,69 @@ test("a missing or off-origin revocation endpoint uses Connections without discl
   assert.equal(f.links.at(-1), origin() + "/app/settings/connections")
   assert.match(f.grant.message, /revoke/)
   assert.ok(f.requests.every(r => r.url.startsWith(origin() + "/")))
+})
+
+test("cancelling during a slow keychain write removes the late credential", async () => {
+  const f = fixture()
+  await f.grant.start()
+  let release!: () => void
+  let writing!: () => void
+  const started = new Promise<void>(resolve => { writing = resolve })
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const set = f.secrets.SetAsync
+  f.secrets.SetAsync = async (key, value) => {
+    writing()
+    await gate
+    return set(key, value)
+  }
+  const finishing = f.grant.accept(callback)
+  await started
+  const cancelled = f.grant.cancel()
+  release()
+  await Promise.all([finishing, cancelled])
+  assert.equal(f.grant.phase, "signed_out")
+  assert.equal(f.vault.size, 0)
+  await f.grant.restore()
+  assert.equal(f.grant.workspace, "")
+  assert.equal(f.grant.phase, "signed_out")
+})
+
+test("a failed keychain deletion remains visible and can be retried without restoring a token", async () => {
+  const f = fixture()
+  await f.ready()
+  f.options.unavailable = true
+  await f.grant.signOut()
+  assert.equal(f.grant.phase, "error")
+  assert.equal(f.grant.removalFailed, true)
+  assert.equal(f.vault.size, 1)
+  f.options.unavailable = false
+  await f.grant.restore()
+  await f.grant.start()
+  assert.equal(f.grant.phase, "error")
+  await assert.rejects(() => f.api.tools(), is("signed_out"))
+  await f.grant.signOut()
+  assert.equal(f.grant.removalFailed, false)
+  assert.equal(f.grant.phase, "signed_out")
+  assert.equal(f.vault.size, 0)
+})
+
+test("switching sessions during refresh prevents the original request from being replayed", async () => {
+  const f = fixture()
+  await f.ready()
+  let current = true
+  const api = Contract(spec, Transport(f.grant, () => current))
+  await api.tools()
+  const set = f.secrets.SetAsync
+  f.secrets.SetAsync = (key, value) => {
+    current = false
+    return set(key, value)
+  }
+  f.options.reject = true
+  await assert.rejects(() => api.call("smore_list_agents", {}, "one"), is("signed_out"))
+  assert.equal(f.requests.filter(r => r.json?.method === "tools/call").length, 1)
+  assert.equal(f.grant.phase, "ready")
+  await assert.rejects(() => api.call("smore_list_agents", {}, "two"), is("signed_out"))
+  assert.equal(f.requests.filter(r => r.json?.method === "tools/call").length, 1)
 })
 
 test("concurrent 401s share one refresh and preserve request IDs and idempotency keys", async () => {
