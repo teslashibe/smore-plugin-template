@@ -174,7 +174,7 @@ test("the preflight notice is part of the approval, and withdrawing needs its ow
   let saved = ""
   let calls = 0
   const channel = adapter({
-    async validate() { return { notice: "Review these rules first." } },
+    async validate() { return { notice: "Review these rules first.", options: { category: "review" } } },
     async withdraw(_client, approved, key) {
       assert.equal(key, approved.approval?.key + ":withdraw")
       assert.match(JSON.parse(saved).withdrawal, /uncertain/)
@@ -187,6 +187,7 @@ test("the preflight notice is part of the approval, and withdrawing needs its ow
   await guard.send(row, Settings(blueprint), async value => { preview = value; return true })
   assert.equal(preview, `Review these rules first.\n\n${row.title}\n${row.body}`)
   assert.equal(row.approval?.preview, preview)
+  assert.deepEqual(row.approval?.options, { category: "review" })
   await guard.withdraw(row, async () => assert.fail("not delivered"))
   reconcile(row, { state: "sent", receiptId: "batch" })
   await guard.withdraw(row, async () => false)
@@ -195,6 +196,25 @@ test("the preflight notice is part of the approval, and withdrawing needs its ow
   await guard.withdraw(row, async () => assert.fail("locked"))
   assert.equal(calls, 1)
   assert.equal(row.state, "sent")
+})
+
+test("a channel can bind duplicate approvals to one destination key across sessions", async () => {
+  const keys: string[] = []
+  const channel = adapter({
+    idempotencyKey: row => `answer:${row.id}`,
+    async dispatch(_api, row, key) {
+      assert.equal(row.approval?.key, key)
+      keys.push(key)
+      return { state: "checking" }
+    },
+  })
+  for (const id of ["post", "post", "invalid key"]) {
+    const row = pending(id)
+    const guard = Guard(api, channel, async () => {}, () => true)
+    await guard.send(row, Settings(blueprint), async () => true)
+    if (id !== "post") assert.equal(row.approval, undefined)
+  }
+  assert.deepEqual(keys, ["answer:post", "answer:post"])
 })
 
 test("suggestions are checked by id on demand and selected locally from passing options", async () => {

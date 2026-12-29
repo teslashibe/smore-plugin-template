@@ -35,13 +35,17 @@ export function Guard(api: Contract, adapter: Adapter, save: () => Promise<void>
       if (!unchanged()) return
       const exact = adapter.preview(item)
       if (!exact.includes(item.body) || !exact.includes(item.title)) return "Check the recipient and full message."
+      const options = review?.options && { ...review.options }
       const preview = review ? `${review.notice}\n\n${exact}` : exact
       if (!await confirm(preview)) return
       if (!unchanged() || exact !== adapter.preview(item)) return "The draft changed. Review it again."
-      const key = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`
+      const key = adapter.idempotencyKey?.(item) ??
+        `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`
+      if (!/^[A-Za-z0-9._:-]{1,128}$/.test(key) || !unchanged()) return "Check the destination before sending."
       delete item.suggestion
       delete item.detail
       item.approval = { key, preview, body: item.body }
+      if (options) item.approval.options = options
       item.state = "checking"
       const approved = JSON.stringify(item)
       await save()

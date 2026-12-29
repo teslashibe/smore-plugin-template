@@ -21,6 +21,7 @@ export interface Blueprint {
   scopes: string[]
   requiredTools: string[]
   listHelp?: string
+  notices?: Record<string, string>
   settings?: { key: string; label: string; initial: string }[]
   teammate?: Teammate
   developmentOrigin?: string
@@ -55,7 +56,7 @@ export interface Item extends Source {
   edited?: boolean
   suggestion?: { id: string; platform: string; type: string; after: number }
   withdrawal?: string
-  approval?: { key: string; preview: string; body: string }
+  approval?: { key: string; preview: string; body: string; options?: Record<string, string> }
   receiptId?: string
   detail?: string
 }
@@ -82,8 +83,9 @@ export interface Contract {
 
 export interface Adapter {
   setup?(api: Contract, sources: string[], confirm: (notice: string) => Promise<boolean>): Promise<boolean>
+  idempotencyKey?(item: Item): string | undefined
   discover(api: Contract, lists: Lists): Promise<Source[]>
-  validate(api: Contract, item: Item, settings: Settings): Promise<string | { notice: string } | undefined>
+  validate(api: Contract, item: Item, settings: Settings): Promise<string | { notice: string; options?: Record<string, string> } | undefined>
   preview(item: Item): string
   dispatch(api: Contract, item: Item, key: string): Promise<Receipt>
   receipt(api: Contract, item: Item): Promise<Receipt>

@@ -44,7 +44,9 @@ function valid(value: Files[keyof Files], kind: keyof Files) {
     (row.suggestion === undefined || (row.suggestion && text(row.suggestion.id) && text(row.suggestion.platform) &&
       text(row.suggestion.type) && Number.isFinite(row.suggestion.after))) &&
     (row.state === "pending" || row.state === "skipped" ? row.approval === undefined :
-      row.approval && text(row.approval.key) && row.approval.key && text(row.approval.preview) && row.approval.body === row.body)) &&
+      row.approval && text(row.approval.key) && row.approval.key && text(row.approval.preview) && row.approval.body === row.body &&
+      (row.approval.options === undefined || (row.approval.options && typeof row.approval.options === "object" &&
+        !Array.isArray(row.approval.options) && Object.values(row.approval.options).every(text))))) &&
     new Set(items.map(row => row.id)).size === items.length
 }
 

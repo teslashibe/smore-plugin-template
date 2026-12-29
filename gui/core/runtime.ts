@@ -81,7 +81,9 @@ function session(ctx: WindowContext, blueprint: Blueprint, adapter: Adapter, aut
   let failed = false
   function error(problem: unknown) {
     if (!current()) return
-    state.message = problem instanceof Refusal ? problem.message : "Couldn’t complete that action. Check the workspace and reload."
+    const notice = problem instanceof Error && blueprint.notices && Object.hasOwn(blueprint.notices, problem.message)
+      ? blueprint.notices[problem.message] : ""
+    state.message = problem instanceof Refusal ? problem.message : notice || "Couldn’t complete that action. Check the workspace and reload."
     redraw()
   }
   function storageError() {
@@ -113,7 +115,7 @@ function session(ctx: WindowContext, blueprint: Blueprint, adapter: Adapter, aut
       state.lists.sources = lists.sources
       state.items = await store.read("queue", [])
       state.samples = await store.read("voice", [])
-      const confirmed = new Map(state.items.filter(row => row.state === "sent" && row.receiptId && row.approval)
+      const confirmed = new Map(state.items.filter(row => row.fields.learn !== "false" && row.state === "sent" && row.receiptId && row.approval)
         .map(row => [row.approval!.key, row.body]))
       if (state.samples.some(s => confirmed.get(s.key) !== s.body)) throw new Error("Unverified learning data")
       if (current() && ready()) tick.schedule()
