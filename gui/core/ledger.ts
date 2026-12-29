@@ -19,6 +19,7 @@ interface Files {
 }
 
 type Disk = Pick<WorkspaceService, "ReadFileAsync" | "WriteFileAsync" | "StatAsync">
+const writes = new WeakMap<Disk, Promise<void>>()
 
 function valid(value: Files[keyof Files], kind: keyof Files) {
   const text = (s: unknown) => typeof s === "string"
@@ -38,7 +39,8 @@ function valid(value: Files[keyof Files], kind: keyof Files) {
   return items.every(row => row && text(row.id) && row.id.trim() && text(row.title) && text(row.context) &&
     Number.isFinite(row.timestamp) && text(row.body) && row.fields && typeof row.fields === "object" &&
     !Array.isArray(row.fields) && Object.values(row.fields).every(text) && states.includes(row.state) &&
-    (row.receiptId === undefined || text(row.receiptId)) && (row.detail === undefined || text(row.detail)) &&
+    (row.receiptId === undefined ? row.state !== "sent" : text(row.receiptId) && row.receiptId.trim()) &&
+    (row.detail === undefined || text(row.detail)) &&
     (row.edited === undefined || typeof row.edited === "boolean") &&
     (row.withdrawal === undefined || text(row.withdrawal)) &&
     (row.suggestion === undefined || (row.suggestion && text(row.suggestion.id) && text(row.suggestion.platform) &&
@@ -54,7 +56,6 @@ export function Ledger(disk: Disk, plugin: string, session: string, current: () 
   if (!/^smore-[a-z0-9-]+$/.test(plugin) || !session) throw new Error("Missing session")
   const path = (kind: keyof Files) => `.opencode/${plugin}-${kind}.json`
   const versions = new Map<string, string>()
-  let pending = Promise.resolve()
   function check() {
     if (!current()) throw new Error("Session changed")
   }
@@ -78,7 +79,7 @@ export function Ledger(disk: Disk, plugin: string, session: string, current: () 
   }
 
   async function read<K extends keyof Files>(kind: K, fallback: Files[K]): Promise<Files[K]> {
-    await pending
+    await writes.get(disk)
     const { sessions, version } = await snapshot(kind)
     versions.set(kind, version)
     if (!version) return fallback
@@ -89,7 +90,7 @@ export function Ledger(disk: Disk, plugin: string, session: string, current: () 
 
   function write<K extends keyof Files>(kind: K, value: Files[K]) {
     const version = JSON.stringify(value)
-    const result = pending.then(async () => {
+    const result = (writes.get(disk) ?? Promise.resolve()).then(async () => {
       const data = JSON.parse(version)
       if (!valid(data, kind)) throw new Error("Invalid saved data")
       const file = await snapshot(kind)
@@ -101,7 +102,7 @@ export function Ledger(disk: Disk, plugin: string, session: string, current: () 
       versions.set(kind, version)
       check()
     })
-    pending = result.catch(() => {})
+    writes.set(disk, result.catch(() => {}))
     return result
   }
   return { read, write }

@@ -33,12 +33,15 @@ export function Tick(api: Contract, adapter: Adapter, lists: Lists, current: () 
 
   function schedule() {
     timer?.cancel()
+    timer = undefined
     const minutes = lists.settings.tickCadence
-    if (disposed || !minutes) return
-    timer = delay(minutes * 60, async () => {
+    if (!active() || !minutes) return
+    const scheduled = delay(minutes * 60, async () => {
+      if (timer !== scheduled || !active()) return
       try { await now() } catch (error) { if (active()) failed(error) }
-      schedule()
+      if (timer === scheduled) schedule()
     })
+    timer = scheduled
   }
   return { now, schedule, dispose() { disposed = true; timer?.cancel() } }
 }

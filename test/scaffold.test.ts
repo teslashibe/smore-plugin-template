@@ -23,11 +23,14 @@ test("mount registers a panel, commands and an optional teammate and isolates ma
   Object.defineProperty(globalThis, "task", { configurable: true, value: { delay: () => { throw new Error("Unrequested timer") } } })
   try {
     let panel!: PanelSpec
-    let sidebar!: { at: string }
+    let sidebar!: { at: string; render(view: View): unknown }
     let route!: () => void
+    let providerChanged!: () => void
     let dispose!: () => void
     let session = "one"
     let directory = "/local"
+    let serverId = "local"
+    const opens: string[] = []
     const saved = new Map<string, string>()
     const commands: CommandSpec[] = []
     const events: unknown[] = []
@@ -42,11 +45,11 @@ test("mount registers a panel, commands and an optional teammate and isolates ma
     const services: Record<string, unknown> = {
       Contracts: { Use: (id: string) => {
         expect(id).toBe("camp.teammates")
-        return { Get: () => team, Changed: { Connect() {} } }
+        return { Get: () => team, Changed: { Connect: (f: () => void) => { providerChanged = f } } }
       } },
-      Sessions: { Routed: () => ({ id: session, serverId: "local", directory }),
+      Sessions: { Routed: () => ({ id: session, serverId, directory }),
         RoutedChanged: { Connect: (f: () => void) => { route = f } } },
-      Layout: { PanelState: () => "visible" },
+      Layout: { PanelState: () => "visible", OpenPanel: (id: string) => opens.push(id) },
       Server: { IsLocal: () => true },
       Workspace: {
         StatAsync: async (path: string) => ({ exists: saved.has(path) }),
@@ -60,7 +63,7 @@ test("mount registers a panel, commands and an optional teammate and isolates ma
       GetService: (name: string) => services[name],
       CreateSignal: () => ({ Fire() {}, Version: () => 1 }),
       CreateEditor: () => ({ Text: () => "", SetText() {}, Changed: { Connect() {} }, KeyPressed: { Connect() {} } }),
-      AddPanel: (spec: PanelSpec) => { panel = spec }, AddSlot: (spec: { at: string }) => { sidebar = spec },
+      AddPanel: (spec: PanelSpec) => { panel = spec }, AddSlot: (spec: typeof sidebar) => { sidebar = spec },
       AddCommand: (spec: CommandSpec) => commands.push(spec),
       Disposing: { Connect: (f: () => void) => { dispose = f } },
     } as unknown as WindowContext
@@ -89,6 +92,11 @@ test("mount registers a panel, commands and an optional teammate and isolates ma
     await press("new")
     expect(JSON.stringify(render())).toContain("A private draft")
     expect(events.at(-1)).toEqual(["handle", 1])
+    providerChanged()
+    expect(events.slice(-3)).toEqual(["handle", registration, ["handle", 1]])
+    const old = sidebar.render({ dark: false } as View) as { args: [{ onPress(): void }] }
+    old.args[0].onPress()
+    expect(opens).toEqual(["main"])
     for (const [id, dir, visible] of [["two", "/local", false], ["one", "/other", false], ["one", "/local", true]] as const) {
       session = id
       directory = dir
@@ -97,8 +105,18 @@ test("mount registers a panel, commands and an optional teammate and isolates ma
       await press("manual")
       expect(JSON.stringify(render()).includes("A private draft")).toBe(visible)
     }
+    old.args[0].onPress()
+    expect(opens).toEqual(["main"])
+    serverId = "remote"
+    route()
+    await settle()
+    expect(JSON.stringify(render())).toContain("Open a local session")
     dispose()
     expect(events.at(-1)).toBe("handle")
+    const count = events.length
+    providerChanged()
+    route()
+    expect(events.length).toBe(count)
     expect(JSON.stringify(events)).not.toContain("A private draft")
   } finally {
     if (previous) Object.defineProperty(globalThis, "task", previous)
@@ -266,6 +284,54 @@ test("the full message and rules scroll separately from the editor and stale con
     await settle()
     expect(sent).toEqual([`${notice}\n\nRecipient\n\n${message}`])
     expect(lookups).toEqual([])
+  })
+})
+
+test("closing the panel during validation cancels the review even when the panel reopens", async () => {
+  let release!: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  let validating = false
+  const channel: Adapter = {
+    ...adapter,
+    async discover() { return [{ id: "target", title: "Recipient", fields: {}, context: "", timestamp: 10 }] },
+    async validate() { validating = true; await pending; return undefined },
+  }
+  await signedIn(channel, async ({ panel, settle, visible }) => {
+    const actions = new Map<string, () => void>()
+    let editor!: Editor
+    function render() {
+      actions.clear()
+      JSON.stringify(panel.render!({ dark: false } as View, {} as PanelProps), (_, v) => {
+        if (v?.key && v.onPress && !v.disabled) actions.set(v.key, v.onPress)
+        if (v?.key === "target" && v.editor) editor = v.editor
+        return v
+      })
+    }
+    async function press(key: string) {
+      render()
+      actions.get(key)!()
+      await settle()
+    }
+    await press("tick")
+    await press("target")
+    render()
+    editor.SetText("Keep this draft")
+    await settle()
+    await press("send")
+    expect(validating).toBe(true)
+    visible(false)
+    panel.onClose!({} as PanelProps)
+    visible(true)
+    release()
+    await settle()
+    render()
+    expect(actions.has("confirm")).toBe(false)
+    expect(actions.has("send")).toBe(true)
+    expect(editor.Text()).toBe("Keep this draft")
+    await press("send")
+    render()
+    expect(actions.has("confirm")).toBe(true)
+    await press("cancel")
   })
 })
 

@@ -23,30 +23,32 @@ function teammate(ctx: WindowContext, descriptor?: Teammate) {
   const live = ctx.GetService("Contracts").Use<Team>("camp.teammates")
   let bound: { team: Team; handle: string } | undefined
   let count = 0
-  function dispose() {
+  let disposed = false
+  function unbind() {
     try { if (bound) bound.team.unregister(bound.handle) } catch {}
     bound = undefined
   }
   function bind() {
-    dispose()
+    if (disposed) return
+    unbind()
     const team = live.Get()
     if (!team || !descriptor) return
     try {
       bound = { team, handle: team.register(descriptor) }
       team.setBadge(bound.handle, count)
-    } catch { dispose() }
+    } catch { unbind() }
   }
   bind()
   live.Changed.Connect(bind)
-  return { dispose, badge(next: number) {
-    if (count === next) return
+  return { dispose() { disposed = true; unbind() }, badge(next: number) {
+    if (disposed || count === next) return
     count = next
-    try { if (bound) bound.team.setBadge(bound.handle, count) } catch { dispose() }
+    try { if (bound) bound.team.setBadge(bound.handle, count) } catch { unbind() }
   } }
 }
 
 function session(ctx: WindowContext, blueprint: Blueprint, adapter: Adapter, auth: ReturnType<typeof Grant>,
-                 route: Session, current: () => boolean, redraw: () => void, reload: () => void) {
+                 directory: string, store: ReturnType<typeof Ledger>, current: () => boolean, redraw: () => void, reload: () => void) {
   const layout = ctx.GetService("Layout")
   const dialog = ctx.GetService("Dialog")
   const server = ctx.GetService("Server")
@@ -55,8 +57,6 @@ function session(ctx: WindowContext, blueprint: Blueprint, adapter: Adapter, aut
     page: "queue", filter: "New", items: [], selected: "", samples: [], lists: { settings: Settings(blueprint), sources: [] },
     manual: false, setup: false, message: "", busy: true, recording: false, editor, sources: ctx.CreateEditor(),
   }
-  const scope = JSON.stringify([route.serverId, route.directory, route.id, auth.workspace])
-  const store = Ledger(ctx.GetService("Workspace"), blueprint.id, scope, current)
   const ready = () => current() && auth.phase === "ready"
   const client = Contract(blueprint, Transport(auth, current))
   const api: API = {
@@ -74,7 +74,7 @@ function session(ctx: WindowContext, blueprint: Blueprint, adapter: Adapter, aut
     const row = item()
     return current() && !state.review && state.page === "compose" && !!row && !locked(row) && layout.PanelState("main") === "visible"
   }
-  const voice = Voice(ctx.GetService("Audio"), server, route.directory, editable, () => {
+  const voice = Voice(ctx.GetService("Audio"), server, directory, editable, () => {
     state.recording = voice.recording
     if (current()) redraw()
   })
@@ -160,8 +160,9 @@ function session(ctx: WindowContext, blueprint: Blueprint, adapter: Adapter, aut
     redraw()
   }
 
-  function review(title: string, exact: string, accept: string, cancel: string, notice?: string) {
-    const visible = () => ready() && !failed && layout.PanelState("main") === "visible"
+  let panelVersion = 0
+  function review(version: number, title: string, exact: string, accept: string, cancel: string, notice?: string) {
+    const visible = () => version === panelVersion && ready() && !failed && layout.PanelState("main") === "visible"
     if (state.review || !visible()) return Promise.resolve(false)
     return new Promise<boolean>(resolve => {
       function decide(value: boolean) {
@@ -176,6 +177,7 @@ function session(ctx: WindowContext, blueprint: Blueprint, adapter: Adapter, aut
   }
 
   function close() {
+    panelVersion++
     state.review?.decide(false)
     voice.cancel()
   }
@@ -194,6 +196,7 @@ function session(ctx: WindowContext, blueprint: Blueprint, adapter: Adapter, aut
   }
 
   async function perform(action: Action, id?: string) {
+    const version = panelVersion
     if (action === "reload") return reload()
     if (action === "manual") { state.manual = true; return }
     if (action === "signIn") { state.manual = false; return auth.start() }
@@ -224,7 +227,7 @@ function session(ctx: WindowContext, blueprint: Blueprint, adapter: Adapter, aut
     if (action === "saveList") {
       const sources = [...new Set(state.sources.Text().split(/\r?\n/).map(s => s.trim()).filter(Boolean))]
       if (ready() && adapter.setup && !await adapter.setup(api, sources, body =>
-        review("Update watched lists?", body, "Update lists", "Keep editing"))) return
+        review(version, "Update watched lists?", body, "Update lists", "Keep editing"))) return
       if (!current()) return
       state.lists.sources = sources
       await persist("lists")
@@ -262,7 +265,7 @@ function session(ctx: WindowContext, blueprint: Blueprint, adapter: Adapter, aut
       if (!same()) return
       row.suggestion = draft.pending
       row.detail = draft.message
-      if (draft.text && draft.text !== before && await review("Use this suggestion?", draft.text,
+      if (draft.text && draft.text !== before && await review(version, "Use this suggestion?", draft.text,
         "Use suggestion", "Keep my text", "Check the names, numbers and claims before sending.") && same()) {
         editor.SetText(draft.text)
         return update()
@@ -271,13 +274,13 @@ function session(ctx: WindowContext, blueprint: Blueprint, adapter: Adapter, aut
     }
     if (action === "send") {
       const problem = await guard.send(row, settings, (_, parts) =>
-        review(`Send with ${blueprint.name}?`, parts.exact, "Send exactly this", "Keep editing", parts.notice))
+        review(version, `Send with ${blueprint.name}?`, parts.exact, "Send exactly this", "Keep editing", parts.notice))
       if (problem) state.message = problem
       else if (row.approval) await check(row)
     }
     if (action === "receipt") await check(row)
     if (action === "withdraw") await guard.withdraw(row, body =>
-      review("Withdraw this invitation and stop future invitations?", body, "Withdraw and stop", "Keep invitation",
+      review(version, "Withdraw this invitation and stop future invitations?", body, "Withdraw and stop", "Keep invitation",
         "This permanently stops invitations to this person from this workspace."))
     if (action === "learn" && learn(state.samples, row, settings)) await persist("voice")
   }
@@ -293,7 +296,10 @@ function session(ctx: WindowContext, blueprint: Blueprint, adapter: Adapter, aut
       if (ready()) {
         const ok = await dialog.ConfirmAsync({ title: "Switch workspace?", body: "Sign out here, then approve another workspace in your browser." })
         if (!ok || !current()) return
-        await auth.signOut()
+        const signingOut = auth.signOut()
+        const revision = auth.revision
+        await signingOut
+        if (revision !== auth.revision) return
       }
       state.manual = false
       if (auth.phase === "signed_out" || auth.phase === "error" || auth.phase === "expired") await auth.start()
@@ -334,6 +340,7 @@ function session(ctx: WindowContext, blueprint: Blueprint, adapter: Adapter, aut
     finally { state.busy = false; if (current()) redraw() }
   }
   const act = (action: Action, id?: string) => {
+    if (!current()) return
     if (action === "open") layout.OpenPanel("main")
     else if (!state.recording || action === "dictate") void run(() => perform(action, id))
   }
@@ -341,7 +348,7 @@ function session(ctx: WindowContext, blueprint: Blueprint, adapter: Adapter, aut
     if (key === "Escape") voice.cancel()
     else if (editable()) act("dictate")
   })
-  return { load, state, editable, dictate: () => act("dictate"), close,
+  return { load, state, current, editable, dictate: () => act("dictate"), close,
     surface: (view: View) => Surface(ui, Tokens(view.dark), blueprint, state, auth, act, change, settingsView,
       (key, field) => { if (!state.recording) void run(() => configure(key, field)) }),
     dispose() { tick.dispose(); close() },
@@ -353,6 +360,7 @@ export function mountPlugin(blueprint: Blueprint, adapter: Adapter) {
     const layout = ctx.GetService("Layout")
     const sessions = ctx.GetService("Sessions")
     const server = ctx.GetService("Server")
+    const disk = ctx.GetService("Workspace")
     const signal = ctx.CreateSignal<[]>()
     const team = teammate(ctx, blueprint.teammate)
     let active: ReturnType<typeof session> | undefined
@@ -371,7 +379,7 @@ export function mountPlugin(blueprint: Blueprint, adapter: Adapter) {
     function route(force: boolean) {
       if (disposed) return
       const routed = sessions.Routed()
-      const local = routed && server.IsLocal() && routed.directory
+      const local = routed && routed.serverId === "local" && server.IsLocal() && routed.directory
       const next = local ? JSON.stringify([routed.serverId, routed.directory, routed.id, auth.phase === "ready" ? auth.workspace : ""]) : ""
       if (!force && next === scope) return redraw()
       scope = next
@@ -379,19 +387,22 @@ export function mountPlugin(blueprint: Blueprint, adapter: Adapter) {
       active?.dispose()
       active = undefined
       if (routed && local) {
+        const { id: sessionId, directory } = routed
         function current() {
           if (disposed || generation !== id) return false
           const now = sessions.Routed()
-          return !!now && server.IsLocal() && now.id === routed?.id && now.directory === routed.directory && now.serverId === routed.serverId
+          return !!now && server.IsLocal() && now.id === sessionId && now.directory === directory && now.serverId === "local"
         }
-        active = session(ctx, blueprint, adapter, auth, routed, current, redraw, () => route(true))
+        const store = Ledger(disk, blueprint.id, next, current)
+        active = session(ctx, blueprint, adapter, auth, directory, store, current, redraw, () => route(true))
         void active.load()
       }
       redraw()
     }
     function render(view: View, part: "panel" | "sidebar") {
       signal.Version()
-      return active ? active.surface(view)[part]() : ui.text("Open a local session to review drafts.", { color: Tokens(view.dark).secondary })
+      if (active?.current()) return active.surface(view)[part]()
+      return ui.text("Open a local session to review drafts.", { color: Tokens(view.dark).secondary })
     }
     ctx.AddPanel({ id: "main", title: blueprint.name, description: blueprint.role, icon: "speech-bubble",
       width: tokens.panel.width, render: view => render(view, "panel"), onClose: () => active?.close() })

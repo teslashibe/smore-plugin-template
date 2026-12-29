@@ -68,7 +68,9 @@ test("workspace storage serializes writes, preserves other sessions and refuses 
   assert.deepEqual([...files.keys()], ["queue", "lists", "voice"].map(s => `.opencode/smore-example-${s}.json`))
   const path = ".opencode/smore-example-queue.json"
   const safe = files.get(path)!
-  for (const bad of [[null], [pending(), pending()], [{ ...pending(), state: "sent" }], [{ ...pending(), fields: { id: 8 } }]]) {
+  const sent = { ...pending(), state: "sent", approval: { key: "key", body: pending().body, preview: "Reviewed words" } }
+  for (const bad of [[null], [pending(), pending()], [{ ...pending(), state: "sent" }], [{ ...pending(), fields: { id: 8 } }],
+    [sent], [{ ...sent, receiptId: " " }]]) {
     files.set(path, JSON.stringify({ version: 1, sessions: { session1: bad } }))
     await assert.rejects(() => first.read("queue", []), /Invalid saved data/)
   }
@@ -83,6 +85,23 @@ test("workspace storage serializes writes, preserves other sessions and refuses 
   active = false
   await assert.rejects(() => first.write("voice", []), /Session changed/)
   assert.throws(() => Ledger(disk, "../another", "session", () => true))
+})
+
+test("overlapping saves from two sessions preserve both drafts and detect a stale copy on return", async () => {
+  let text = ""
+  const disk = {
+    async StatAsync() { return { exists: !!text, isDir: false, size: 0, modified: 0 } },
+    async ReadFileAsync() { return { text } },
+    async WriteFileAsync(_path: string, value: string | Uint8Array) { text = String(value); return { ok: true } },
+  }
+  const first = Ledger(disk, blueprint.id, "first", () => true)
+  const second = Ledger(disk, blueprint.id, "second", () => true)
+  const stale = Ledger(disk, blueprint.id, "first", () => true)
+  await Promise.all([first, second, stale].map(session => session.read("queue", [])))
+  await Promise.all([first.write("queue", [pending("a")]), second.write("queue", [pending("b")])])
+  assert.deepEqual(JSON.parse(text).sessions, { first: [pending("a")], second: [pending("b")] })
+  await assert.rejects(() => stale.write("queue", [pending("stale")]), /changed/)
+  assert.deepEqual(await first.read("queue", []), [pending("a")])
 })
 
 test("a tick preflights tools, coalesces concurrent clicks, limits results and stops on disposal", async () => {
@@ -120,6 +139,29 @@ test("a tick completing after navigation never commits to another session", asyn
   const tick = Tick(api, channel, { settings: Settings(blueprint), sources: [] }, () => active,
     async () => assert.fail("stale commit"), () => ({ cancel() {} }), error => { throw error })
   await tick.now()
+})
+
+test("a previously scheduled callback cannot perform a lookup once checks are replaced or disabled", async () => {
+  const callbacks: (() => Promise<void>)[] = []
+  const lists = { settings: Settings(blueprint, { tickCadence: 2 }), sources: ["first"] }
+  const delay = ((_seconds: number, run: () => Promise<void>) => {
+    callbacks.push(run)
+    return { cancel() {} }
+  }) as TaskLibrary["delay"]
+  let checks = 0
+  const tick = Tick(api, adapter({ async discover() { checks++; return [] } }), lists, () => true,
+    async () => {}, delay, error => { throw error })
+  tick.schedule()
+  tick.schedule()
+  await callbacks[0]()
+  lists.settings.tickCadence = 0
+  tick.schedule()
+  await callbacks[1]()
+  assert.equal(checks, 0)
+  assert.equal(callbacks.length, 2)
+  await tick.now()
+  assert.equal(checks, 1)
+  tick.dispose()
 })
 
 test("ticks count distinct items and drop results when the watched list changes", async () => {
