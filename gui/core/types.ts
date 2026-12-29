@@ -129,7 +129,8 @@ export interface Session {
   post(request: RpcRequest, key?: string, current?: () => boolean): Promise<Result>
 }
 
-export type Failure = "missing_scope" | "account_forbidden" | "credits_exhausted" | "rate_limited" | "signed_out" | "offline" | "invalid_response"
+export type Failure = "missing_scope" | "account_forbidden" | "credits_exhausted" | "charge_pending" |
+  "rate_limited" | "signed_out" | "offline" | "invalid_response"
 export type Phase = "signed_out" | "waiting" | "workspace" | "ready" | "expired" | "error"
 export type Filter = "New" | "Replied" | "Skipped" | "All"
 export type Page = "queue" | "compose" | "settings"

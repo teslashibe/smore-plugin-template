@@ -107,22 +107,39 @@ test("mount registers a panel, commands and an optional teammate and isolates ma
   }
 })
 
-test("the full message and rules scroll separately from the editor and stale confirmations cannot submit", async () => {
+async function signedIn(channel: Adapter, check: (fixture: {
+  panel: PanelSpec
+  settle(): Promise<void>
+  visible(value: boolean): void
+  timers: Set<() => Promise<void>>
+  saved: Map<string, string>
+  lookups: string[]
+}) => Promise<void>, cadence = 0) {
   const ui = new Proxy({}, { get: (_, name) => (...args: unknown[]) => ({ name, args }) })
   mock.module("@opencode/plugin", () => ({ default: { defineWindow: (setup: unknown) => setup } }))
   mock.module("@opencode/ui", () => ({ default: ui }))
   const { mountPlugin } = await import("../gui/core/runtime.ts")
   const previous = Object.getOwnPropertyDescriptor(globalThis, "task")
-  Object.defineProperty(globalThis, "task", { configurable: true, value: {} })
+  const timers = new Set<() => Promise<void>>()
+  Object.defineProperty(globalThis, "task", { configurable: true, value: {
+    delay(seconds: number, run: () => Promise<void>) {
+      expect(seconds).toBe(cadence * 60)
+      timers.add(run)
+      return { cancel() { timers.delete(run) } }
+    },
+  } })
   try {
     let panel!: PanelSpec
     let dispose!: () => void
     let visible = true
     const saved = new Map<string, string>()
-    const sent: string[] = []
-    const message = "Line 1\n" + "Long message. ".repeat(2600) + "\nFinal line"
-    const notice = "Community rules\n" + "Guideline\n".repeat(150)
+    const lookups: string[] = []
     const spec = { ...blueprint, teammate: undefined, requiredTools: [] }
+    const workspace = "11111111-2222-3333-4444-555555555555"
+    const scope = JSON.stringify(["local", "/one", "session", workspace])
+    saved.set(`.opencode/${spec.id}-lists.json`, JSON.stringify({
+      version: 1, sessions: { [scope]: { settings: { tickCadence: cadence }, sources: ["watch"] } },
+    }))
     const services: Record<string, unknown> = {
       Sessions: { Routed: () => ({ id: "session", serverId: "local", directory: "/one" }), RoutedChanged: { Connect() {} } },
       Server: { IsLocal: () => true },
@@ -133,12 +150,18 @@ test("the full message and rules scroll separately from the editor and stale con
         WriteFileAsync: async (path: string, text: string) => { saved.set(path, text); return { ok: true } },
       },
       Secrets: { Available: () => true, GetAsync: async () => JSON.stringify({
-        resource: "https://app.makesmores.com/api/v1/mcp", workspace: "11111111-2222-3333-4444-555555555555",
+        resource: "https://app.makesmores.com/api/v1/mcp", workspace,
         client: "sample", access: "sample", refresh: "sample", scopes: spec.scopes,
       }) },
       Http: { FetchAsync: async (request: HttpRequest) => {
-        expect(request.json.method).toBe("tools/list")
-        return { status: 200, json: { id: request.json.id, jsonrpc: "2.0", result: { tools: [] } } }
+        const { method, id, params } = request.json
+        if (method === "tools/call") {
+          expect(params.name).toBe("smore_lookup_example")
+          lookups.push(params.name)
+        } else expect(method).toBe("tools/list")
+        const result = method === "tools/list" ? { tools: [{ name: "smore_lookup_example", inputSchema: { type: "object" } }] } :
+          { isError: true, content: [{ type: "text", text: "charge_pending: private details" }] }
+        return { status: 200, json: { id, jsonrpc: "2.0", result } }
       } },
     }
     const ctx = {
@@ -152,19 +175,52 @@ test("the full message and rules scroll separately from the editor and stale con
       AddPanel: (value: PanelSpec) => { panel = value }, AddCommand() {}, AddSlot() {},
       Disposing: { Connect: (f: () => void) => { dispose = f } },
     } as unknown as WindowContext
-    const channel: Adapter = {
-      ...adapter,
-      async discover() { return [{ id: "target", title: "Recipient", fields: {}, context: "", timestamp: 10 }] },
-      async validate() { return { notice } },
-      preview: row => `${row.title}\n\n${row.body}`,
-      async dispatch(_api, row) {
-        sent.push(row.approval!.preview)
-        return { state: "sent", receiptId: "confirmed" }
-      },
-    }
     const setup = mountPlugin(spec, channel) as unknown as (ctx: WindowContext) => void
     setup(ctx)
     const settle = () => new Promise<void>(resolve => setImmediate(resolve))
+    await settle()
+    try { await check({ panel, settle, visible(value) { visible = value }, timers, saved, lookups }) }
+    finally { dispose() }
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "task", previous)
+    else Reflect.deleteProperty(globalThis, "task")
+    mock.restore()
+  }
+}
+
+test("a pending lookup charge stops scheduled checks and persists manual mode without retrying", async () => {
+  await signedIn({ ...adapter, discover: api => api.call("smore_lookup_example", {}) },
+    async ({ panel, settle, timers, saved, lookups }) => {
+      expect(timers.size).toBe(1)
+      await [...timers][0]()
+      await settle()
+      expect(lookups).toEqual(["smore_lookup_example"])
+      expect(timers.size).toBe(0)
+      const { sessions } = JSON.parse(saved.get(`.opencode/${blueprint.id}-lists.json`)!)
+      const [lists] = Object.keys(sessions).map(key => sessions[key])
+      expect(lists.settings.tickCadence).toBe(0)
+      expect(lists.sources).toEqual(["watch"])
+      const rendered = JSON.stringify(panel.render!({ dark: false } as View, {} as PanelProps))
+      expect(rendered).toContain("Verify the charge")
+      expect(rendered).not.toContain("private details")
+    }, 3)
+})
+
+test("the full message and rules scroll separately from the editor and stale confirmations cannot submit", async () => {
+  const sent: string[] = []
+  const message = "Line 1\n" + "Long message. ".repeat(2600) + "\nFinal line"
+  const notice = "Community rules\n" + "Guideline\n".repeat(150)
+  const channel: Adapter = {
+    ...adapter,
+    async discover() { return [{ id: "target", title: "Recipient", fields: {}, context: "", timestamp: 10 }] },
+    async validate() { return { notice } },
+    preview: row => `${row.title}\n\n${row.body}`,
+    async dispatch(_api, row) {
+      sent.push(row.approval!.preview)
+      return { state: "sent", receiptId: "confirmed" }
+    },
+  }
+  await signedIn(channel, async ({ panel, settle, visible, lookups }) => {
     function render() {
       const actions = new Map<string, () => void>()
       const texts: string[] = []
@@ -183,7 +239,6 @@ test("the full message and rules scroll separately from the editor and stale con
       render().actions.get(key)!()
       await settle()
     }
-    await settle()
     await press("tick")
     await press("target")
     render().editor.SetText(message)
@@ -200,22 +255,18 @@ test("the full message and rules scroll separately from the editor and stale con
     first.actions.get("confirm")!()
     await press("cancel")
     await press("send")
-    visible = false
+    visible(false)
     await press("confirm")
     expect(sent).toEqual([])
-    visible = true
+    visible(true)
     await press("send")
     const last = render().actions.get("confirm")!
     last()
     last()
     await settle()
     expect(sent).toEqual([`${notice}\n\nRecipient\n\n${message}`])
-    dispose()
-  } finally {
-    if (previous) Object.defineProperty(globalThis, "task", previous)
-    else Reflect.deleteProperty(globalThis, "task")
-    mock.restore()
-  }
+    expect(lookups).toEqual([])
+  })
 })
 
 test("the package, manifest and blueprint agree and the installer only removes its own link", () => {

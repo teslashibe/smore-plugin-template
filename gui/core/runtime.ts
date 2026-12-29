@@ -81,6 +81,11 @@ function session(ctx: WindowContext, blueprint: Blueprint, adapter: Adapter, aut
   let failed = false
   function error(problem: unknown) {
     if (!current()) return
+    if (problem instanceof Refusal && problem.code === "charge_pending" && state.lists.settings.tickCadence) {
+      state.lists.settings.tickCadence = 0
+      tick.schedule()
+      void persist("lists").catch(storageError)
+    }
     const notice = problem instanceof Error && blueprint.notices && Object.hasOwn(blueprint.notices, problem.message)
       ? blueprint.notices[problem.message] : ""
     state.message = problem instanceof Refusal ? problem.message : notice || "Couldn’t complete that action. Check the workspace and reload."

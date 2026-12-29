@@ -4,7 +4,8 @@ import type { Transport } from "./transport"
 const words: Record<Failure, string> = {
   missing_scope: "Sign in again and allow the access this sidebar needs.",
   account_forbidden: "Choose an account you have permission to use.",
-  credits_exhausted: "This workspace has no credits left.",
+  credits_exhausted: "Check your workspace’s credit balance and spending limits.",
+  charge_pending: "A lookup charge is unconfirmed. Scheduled checks are off. Verify the charge before checking again.",
   rate_limited: "Please wait before trying again.",
   signed_out: "Sign in to S’more to continue.",
   offline: "Can’t reach S’more. Check your connection.",
@@ -32,10 +33,16 @@ export function refusal(value: unknown): Refusal {
   const status = Number(error.status ?? field.status ?? error.code)
   if (["missing_scope", "insufficient_scope", "tool_not_found", "-32601"].includes(code)) return new Refusal("missing_scope")
   if (status === 401 || ["signed_out", "unauthorized", "invalid_token"].includes(code)) return new Refusal("signed_out")
-  if (status === 402 || ["credits_exhausted", "insufficient_credits"].includes(code)) return new Refusal("credits_exhausted")
-  if (status === 403 || ["account_forbidden", "forbidden"].includes(code)) return new Refusal("account_forbidden")
-  if (status === 429 || ["rate_limited", "rate_limit_exceeded"].includes(code)) return new Refusal("rate_limited")
-  if (status === 0 || status >= 500 || ["offline", "timeout", "unavailable"].includes(code)) return new Refusal("offline")
+  if (code === "charge_pending") return new Refusal("charge_pending")
+  if (status === 402 || ["credits_required", "credits_exhausted", "insufficient_credits"].includes(code)) return new Refusal("credits_exhausted")
+  if (status === 403 || ["account_forbidden", "forbidden", "admin_required", "team_member_not_allowed"].includes(code)) {
+    return new Refusal("account_forbidden")
+  }
+  if (status === 429 || ["rate_limited", "rate_limit_exceeded", "provider_rate_limited", "account_read_budget"].includes(code)) {
+    return new Refusal("rate_limited")
+  }
+  if (status === 0 || status >= 500 || ["offline", "timeout", "unavailable", "credits_unavailable", "posting_context_timeout",
+    "platform_unavailable", "lookup_unavailable"].includes(code)) return new Refusal("offline")
   return new Refusal("invalid_response")
 }
 

@@ -319,6 +319,16 @@ test("RPC envelopes, tool results and HTTP errors produce fixed, plain messages"
   for (const [result, expected] of [
     [{ isError: true, content: [{ type: "text", text: "account_forbidden: sensitive provider details" }] }, "account_forbidden"],
     [{ isError: true, structuredContent: { code: "rate_limited" } }, "rate_limited"],
+    [{ isError: true, structuredContent: { code: "credits_required", reason: "key_cap", message: "sensitive" } }, "credits_exhausted"],
+    [{ isError: true, content: [{ type: "text", text: "credits_required: sensitive" }] }, "credits_exhausted"],
+    [{ isError: true, content: [{ type: "text", text: "charge_pending: sensitive" }] }, "charge_pending"],
+    [{ isError: true, content: [{ type: "text", text: "admin_required: sensitive" }] }, "account_forbidden"],
+    [{ isError: true, content: [{ type: "text", text: "team_member_not_allowed: sensitive" }] }, "account_forbidden"],
+    [{ isError: true, content: [{ type: "text", text: "account_read_budget: sensitive" }] }, "rate_limited"],
+    [{ isError: true, content: [{ type: "text", text: "provider_rate_limited: sensitive" }] }, "rate_limited"],
+    [{ isError: true, content: [{ type: "text", text: "posting_context_timeout: sensitive" }] }, "offline"],
+    [{ isError: true, content: [{ type: "text", text: "credits_unavailable: sensitive" }] }, "offline"],
+    [{ isError: true, content: [{ type: "text", text: "lookup_unavailable: sensitive" }] }, "offline"],
     [{ content: [] }, "invalid_response"],
   ] as const) {
     const api = Contract(spec, Transport(session(r => success(r, r.method === "tools/list" ? list : result))))
