@@ -21,7 +21,8 @@ test("the TypeScript scanner identifies comments without mistaking literals or a
 })
 
 test("visible text rejects vendor and agent names in literals, templates and JSX", () => {
-  for (const word of ["Claude", "anthropic", "OpenAI", "firecrawl", "scrapecreators", "alexandria", "Pinned session", "in chat"]) {
+  for (const word of ["Claude", "anthropic", "OpenAI", "firecrawl", "scrapecreators", "alexandria", "Pinned session", "in chat",
+    "ember-v1", "ember-reply-v1", "prose-1"]) {
     for (const text of [`ui.text("${word}")`, `ui.text(\`a \${n} ${word}\`)`, `const v = <label>${word}</label>`]) {
       expect(() => scan("panel.tsx", text, true)).toThrow(/wording/)
     }
@@ -29,6 +30,20 @@ test("visible text rejects vendor and agent names in literals, templates and JSX
   expect(() => scan("panel.ts", 'ui.text("Open" + "AI")', true)).toThrow(/wording/)
   expect(() => scan("panel.ts", "class DraftManager {}", true)).toThrow(/noun/)
   scan("tests.ts", 'const vendor = "anthropic"', false)
+})
+
+test("a writer ID is only valid in the model argument of its own draft request", () => {
+  for (const name of ["gui/adapter.ts", "adapter.ts"]) {
+    for (const [tool, model] of [["reddit_post", "ember-v1"], ["reddit_reply", "ember-reply-v1"], ["linkedin_message", "prose-1"]]) {
+      const request = `api.call<Writing>("smore_draft_${tool}", { model: "${model}" }, key)`
+      scan(name, request, true)
+      for (const bad of [request.replace("model:", "title:"), request.replace(model, "OpenAI"),
+        request.replace("api.call", "ui.text"), request.replace(tool, "other"), `const data = { model: "${model}" }`]) {
+        expect(() => scan(name, bad, true)).toThrow(/wording/)
+      }
+      expect(() => scan("gui/core/surface.ts", request, true)).toThrow(/wording/)
+    }
+  }
 })
 
 test("instructions allow only the one-line rule at every depth; prohibited folders and links fail closed", () => {

@@ -45,6 +45,20 @@ function literal(node: ts.Node): string | undefined {
   }
 }
 
+function draftModel(name: string, node: ts.Node) {
+  if ((name !== "gui/adapter.ts" && name !== "adapter.ts") || !ts.isStringLiteral(node)) return false
+  const field = node.parent
+  if (!ts.isPropertyAssignment(field) || field.initializer !== node || !ts.isIdentifier(field.name) || field.name.text !== "model") return false
+  const input = field.parent
+  const call = input.parent
+  if (!ts.isCallExpression(call) || call.arguments[1] !== input || !ts.isPropertyAccessExpression(call.expression) ||
+      !ts.isIdentifier(call.expression.expression) || call.expression.expression.text !== "api" || call.expression.name.text !== "call") return false
+  const tool = call.arguments[0]
+  return ts.isStringLiteral(tool) && ((tool.text === "smore_draft_reddit_post" && node.text === "ember-v1") ||
+    (tool.text === "smore_draft_reddit_reply" && node.text === "ember-reply-v1") ||
+    (tool.text === "smore_draft_linkedin_message" && node.text === "prose-1"))
+}
+
 export function scan(name: string, text: string, ui: boolean) {
   const source = ts.createSourceFile(name, text, ts.ScriptTarget.Latest, true)
   const scanner = ts.createScanner(ts.ScriptTarget.Latest, false, source.languageVariant, text)
@@ -59,7 +73,7 @@ export function scan(name: string, text: string, ui: boolean) {
     }
     if (ui) {
       const value = literal(node)
-      if (value !== undefined && banned.test(value)) fail(node.getStart(source), "vendor or agent wording")
+      if (value !== undefined && banned.test(value) && !draftModel(name, node)) fail(node.getStart(source), "vendor or agent wording")
       if (ts.isIdentifier(node) && /(?:Manager|Helper|Utils|ServiceImpl)$/.test(node.text)) fail(node.getStart(source), "use a concrete noun")
     }
     ts.forEachChild(node, visit)
