@@ -1,4 +1,4 @@
-import type { Blueprint, Contract as API, Failure, Tool } from "./types"
+import type { BeforeSend, Blueprint, Contract as API, Dispatch, Failure, Tool, WorkspaceDiscovery } from "./types"
 import type { Transport } from "./transport"
 
 const words: Record<Failure, string> = {
@@ -65,12 +65,30 @@ function unpack(result: unknown) {
   return JSON.parse(text)
 }
 
-export function Contract(blueprint: Blueprint, transport: ReturnType<typeof Transport>): API {
-  let cache: { revision: number; tools: Promise<readonly Tool[]> } | undefined
+export const workspaceSettings: WorkspaceDiscovery = {
+  tool: "smore_get_workspace_settings",
+  scope: "admin:read",
+  arguments: { section: "workspace" },
+  identify(result) {
+    const workspace = unpack(result)
+    return record(workspace) && typeof workspace.id === "string" ? workspace.id : ""
+  },
+}
 
-  async function discover() {
+export function Contract(blueprint: Blueprint, transport: ReturnType<typeof Transport>): API {
+  const required = blueprint.scopes.filter(scope => !blueprint.optionalScopes?.includes(scope))
+  const toolScopes = new Map(Object.entries(blueprint.toolScopes ?? {}))
+  let cache: { session: string; tools: Promise<readonly Tool[]> } | undefined
+
+  function session() {
     if (!transport.workspace) throw new Refusal("signed_out")
-    if (blueprint.scopes.some(scope => !transport.scopes.includes(scope))) throw new Refusal("missing_scope")
+    const scopes = transport.scopes
+    if (!scopes.length || required.some(scope => !scopes.includes(scope)) ||
+        scopes.some(scope => !blueprint.scopes.includes(scope))) throw new Refusal("missing_scope")
+    return JSON.stringify([transport.revision, transport.workspace, [...scopes].sort()])
+  }
+
+  async function discover(start: string) {
     const names = new Map<string, Tool>()
     const pages = new Set<string>()
     let cursor = ""
@@ -78,43 +96,54 @@ export function Contract(blueprint: Blueprint, transport: ReturnType<typeof Tran
       if (pages.has(cursor) || pages.size >= 64) throw new Refusal("invalid_response")
       pages.add(cursor)
       const result = await transport.rpc("tools/list", cursor ? { cursor } : {})
+      if (start !== session()) throw new Refusal("signed_out")
       if (!record(result) || !Array.isArray(result.tools)) throw new Refusal("invalid_response")
       for (const tool of result.tools) {
         if (!isTool(tool) || names.has(tool.name)) throw new Refusal("invalid_response")
-        names.set(tool.name, tool)
+        names.set(tool.name, Object.freeze({ ...tool }))
       }
       if (result.nextCursor !== undefined && typeof result.nextCursor !== "string") throw new Refusal("invalid_response")
       cursor = typeof result.nextCursor === "string" ? result.nextCursor : ""
     } while (cursor)
+    const scopes = transport.scopes
+    for (const [name, permissions] of toolScopes) {
+      if (permissions.some(scope => !scopes.includes(scope))) names.delete(name)
+    }
+    for (const name of names.keys()) if (blueprint.permits?.(name, scopes) === false) names.delete(name)
     if (blueprint.requiredTools.some(name => !names.has(name))) throw new Refusal("missing_scope")
-    return [...names.values()]
+    return Object.freeze([...names.values()])
   }
 
-  function tools() {
-    const revision = transport.revision
-    if (cache?.revision === revision) return cache.tools
-    const list = discover().catch(error => {
+  async function tools(refresh = false) {
+    const start = session()
+    if (!refresh && cache?.session === start) return cache.tools
+    const list = discover(start).catch(error => {
       if (cache?.tools === list) cache = undefined
       throw refusal(error)
     })
-    cache = { revision, tools: list }
+    cache = { session: start, tools: list }
     return list
   }
 
-  async function call<T>(name: string, args: Record<string, unknown>, key?: string): Promise<T> {
-    const revision = transport.revision
+  async function call<T>(name: string, args: Record<string, unknown>, key?: string, beforeSend?: BeforeSend, dispatch?: Dispatch): Promise<T> {
+    if (dispatch?.receipt) throw new Refusal("invalid_response")
+    const start = session()
+    let input: unknown
+    try { input = JSON.parse(JSON.stringify(args)) } catch { throw new Refusal("invalid_response") }
+    if (!record(input)) throw new Refusal("invalid_response")
     const tool = (await tools()).find(item => item.name === name)
-    if (revision !== transport.revision) throw new Refusal("signed_out")
+    if (start !== session()) throw new Refusal("signed_out")
     if (!tool) throw new Refusal("missing_scope")
-    if (tool.inputSchema.required?.some(field => !Object.hasOwn(args, field) || args[field] === undefined)) {
+    if (tool.inputSchema.required?.some(field => !Object.hasOwn(input, field))) {
       throw new Refusal("invalid_response")
     }
     try {
-      const result = await transport.rpc("tools/call", { name, arguments: args }, key)
+      const result = await transport.rpc("tools/call", { name, arguments: input }, key, beforeSend, dispatch)
+      if (start !== session()) throw new Refusal("signed_out")
       return unpack(result) as T
     } catch (error) {
       const problem = refusal(error)
-      if (problem.code === "missing_scope") cache = undefined
+      if (cache?.session === start && problem.code === "missing_scope") cache = undefined
       throw problem
     }
   }

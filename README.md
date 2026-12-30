@@ -32,9 +32,19 @@ The destination must be a new folder. The generator updates the package, manifes
 - From a generated checkout, update the vendored core with `bun run sync-core -- --from ../smore-plugin-template`. Inspect the diff and run `bun run verify` before committing.
 - From a committed plugin checkout, `bun run sync-camp -- ../smores-camp` copies `gui/` to `packages/desktop/plugins/<id>`, checks byte parity and records the source revision and license in the desktop notices. Run the Camp guardrails and plugin typecheck before submitting the bundle.
 
+## Shared design and sign-in
+
+`gui/core/tokens.ts` defines the Field Guide palette, type sizes and spacing. Use `FieldGuide(ui, Tokens(view.dark))` from `gui/core/fieldGuide.ts` for headings, cards, counted tabs, avatars and search. Desktop supplies the fonts and native controls. Use the panel’s measured width to choose a layout. The split view starts at 704 points and reserves 272 points for the list.
+
+For a channel with its own runtime, run `bun run sync-shared -- --target ../smore-linkedin --check` from this template to compare `tokens.ts`, `fieldGuide.ts`, `grant.ts` and `transport.ts`. Omit `--check` to copy those four files. Review the diff and verify both checkouts. Use `sync-core` only for generated channels that use the entire template runtime.
+
+Declare every permission in `scopes`. List the ones a reader can omit in `optionalScopes`. If the remaining scopes all end in `:read`, the sidebar offers **Full sign-in** and **Read-only sign-in** when those choices differ. The sample requests only `agents:read` and cannot send.
+
+If your channel has a read tool that returns the approved workspace, set `workspaceDiscovery` in its blueprint. Supply the `tool`, required `scope`, any `arguments` and an `identify(result, base)` function. Validate the response and any URL against the expected origin and channel before returning a workspace UUID. The shared grant checks the workspace with `tools/list` before saving it. A channel that already has `admin:read` and permits `smore_get_workspace_settings` can use the built-in settings lookup.
+
 ## Review and privacy
 
-Each plugin signs in separately. Approve one workspace in the browser. If the browser cannot finish the loopback redirect, paste the complete return address in the sidebar. Under **Settings → General** in the approved workspace, copy the **Workspace ID**. Enter it in the sidebar to verify access. Switching workspaces starts another sign-in.
+Each plugin signs in separately. Approve one workspace in the browser. If the browser cannot finish the loopback redirect, paste the complete return address in the sidebar. Camp supplies the current profile and workspace. Standalone plugins can discover the approved workspace through their channel. If the sample asks for a **Workspace ID**, copy it from **Settings → General** in the approved workspace and paste it in the sidebar. Switching workspaces starts another sign-in.
 
 Only the plugin’s OS keychain entry, `smore.oauth.<id>`, stores the access and refresh tokens. Sign-out clears the local grant. When the issuer has no automatic revocation endpoint, open **Settings → Connections** in the approved workspace. Under **MCP and API**, find the plugin on this device and choose **Remove** to finish revoking access.
 

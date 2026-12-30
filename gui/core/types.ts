@@ -12,6 +12,13 @@ export interface Teammate {
   jobs: { id: string; title: string; line: string; choices: string[]; prompt: string }[]
 }
 
+export interface WorkspaceDiscovery {
+  tool: string
+  scope: string
+  arguments?: Record<string, string>
+  identify(result: unknown, base: string): string
+}
+
 export interface Blueprint {
   id: string
   name: string
@@ -19,7 +26,11 @@ export interface Blueprint {
   slash: string
   shortcut: string
   scopes: string[]
+  optionalScopes?: string[]
   requiredTools: string[]
+  workspaceDiscovery?: WorkspaceDiscovery
+  toolScopes?: Record<string, string[]>
+  permits?(name: string, scopes: readonly string[]): boolean
   listHelp?: string
   notices?: Record<string, string>
   settings?: { key: string; label: string; initial: string }[]
@@ -76,9 +87,12 @@ export interface Tool {
   inputSchema: { type: string; properties?: Record<string, unknown>; required?: string[] }
 }
 
+export type BeforeSend = (retry: boolean) => Promise<void>
+export type Dispatch = { start(): void; unauthorized?(): void; receipt?: true }
+
 export interface Contract {
-  tools(): Promise<readonly Tool[]>
-  call<T>(name: string, args: Record<string, unknown>, key?: string): Promise<T>
+  tools(refresh?: boolean): Promise<readonly Tool[]>
+  call<T>(name: string, args: Record<string, unknown>, key?: string, beforeSend?: BeforeSend, dispatch?: Dispatch): Promise<T>
 }
 
 export interface Adapter {
@@ -118,7 +132,9 @@ export interface RpcRequest {
 
 export interface Result {
   status: number
+  withheld?: unknown
   json?: unknown
+  text?: string
   headers?: Record<string, string>
 }
 
@@ -126,7 +142,7 @@ export interface Session {
   readonly revision: number
   readonly scopes: readonly string[]
   readonly workspace: string
-  post(request: RpcRequest, key?: string, current?: () => boolean): Promise<Result>
+  post(request: RpcRequest, key?: string, current?: () => boolean, beforeSend?: BeforeSend, dispatch?: Dispatch): Promise<Result>
 }
 
 export type Failure = "missing_scope" | "account_forbidden" | "credits_exhausted" | "charge_pending" |

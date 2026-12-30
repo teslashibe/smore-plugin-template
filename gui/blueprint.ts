@@ -8,4 +8,5 @@ export const blueprint: Blueprint = {
   shortcut: "alt+shift+s",
   scopes: ["agents:read"],
   requiredTools: ["smore_list_agents"],
+  permits: name => name === "smore_list_agents",
 }

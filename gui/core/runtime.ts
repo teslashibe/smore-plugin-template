@@ -1,9 +1,9 @@
 import plugin from "@opencode/plugin"
 import ui from "@opencode/ui"
 import type { Adapter, Blueprint, Contract as API, Filter, Item, Page, Teammate } from "./types"
-import { Grant, loopback } from "./grant"
+import { Grant, loopback, type CampAccount } from "./grant"
 import { Transport, pollReceipt } from "./transport"
-import { Contract, Refusal } from "./contract"
+import { Contract, Refusal, workspaceSettings } from "./contract"
 import { Ledger, merge } from "./ledger"
 import { Guard, locked, skip, reconcile } from "./guard"
 import { Tick } from "./tick"
@@ -47,6 +47,11 @@ function teammate(ctx: WindowContext, descriptor?: Teammate) {
   } }
 }
 
+function findWorkspace(blueprint: Blueprint, auth: ReturnType<typeof Grant>, verify: API["tools"]) {
+  if (auth.camp) return auth.choose(auth.camp.workspaceId, verify)
+  if (blueprint.workspaceDiscovery) return auth.discover(blueprint.workspaceDiscovery.identify, verify)
+}
+
 function session(ctx: WindowContext, blueprint: Blueprint, adapter: Adapter, auth: ReturnType<typeof Grant>,
                  directory: string, store: ReturnType<typeof Ledger>, current: () => boolean, redraw: () => void, reload: () => void) {
   const layout = ctx.GetService("Layout")
@@ -60,13 +65,13 @@ function session(ctx: WindowContext, blueprint: Blueprint, adapter: Adapter, aut
   const ready = () => current() && auth.phase === "ready"
   const client = Contract(blueprint, Transport(auth, current))
   const api: API = {
-    async tools() {
+    async tools(refresh) {
       if (!current()) throw new Refusal("signed_out")
-      return client.tools()
+      return client.tools(refresh)
     },
-    async call(name, args, key) {
+    async call(name, args, key, beforeSend, dispatch) {
       if (!ready()) throw new Refusal("signed_out")
-      return client.call(name, args, key)
+      return client.call(name, args, key, beforeSend, dispatch)
     },
   }
   const item = () => state.items.find(row => row.id === state.selected)
@@ -199,7 +204,10 @@ function session(ctx: WindowContext, blueprint: Blueprint, adapter: Adapter, aut
     const version = panelVersion
     if (action === "reload") return reload()
     if (action === "manual") { state.manual = true; return }
-    if (action === "signIn") { state.manual = false; return auth.start() }
+    if (action === "signIn" || action === "limited") {
+      state.manual = false
+      return auth.start(action === "limited" ? "limited" : "full")
+    }
     if (action === "reopen") return auth.reopen()
     if (action === "cancel") return auth.phase === "workspace" || auth.removalFailed ? auth.signOut() : auth.cancel()
     if (action === "paste") {
@@ -208,6 +216,7 @@ function session(ctx: WindowContext, blueprint: Blueprint, adapter: Adapter, aut
       return
     }
     if (action === "choose") {
+      if (auth.canDiscover) return findWorkspace(blueprint, auth, api.tools)
       const workspace = await dialog.PromptAsync({ title: "Workspace ID", body: "In the workspace you approved, open S’more Settings → General. Copy the Workspace ID and paste it here." })
       if (workspace && current()) await auth.choose(workspace.trim().toLowerCase(), api.tools)
       return
@@ -272,14 +281,14 @@ function session(ctx: WindowContext, blueprint: Blueprint, adapter: Adapter, aut
       }
       if (same()) await save()
     }
-    if (action === "send") {
+    if (action === "send" && !auth.readOnly) {
       const problem = await guard.send(row, settings, (_, parts) =>
         review(version, `Send with ${blueprint.name}?`, parts.exact, "Send exactly this", "Keep editing", parts.notice))
       if (problem) state.message = problem
       else if (row.approval) await check(row)
     }
     if (action === "receipt") await check(row)
-    if (action === "withdraw") await guard.withdraw(row, body =>
+    if (action === "withdraw" && !auth.readOnly) await guard.withdraw(row, body =>
       review(version, "Withdraw this invitation and stop future invitations?", body, "Withdraw and stop", "Keep invitation",
         "This permanently stops invitations to this person from this workspace."))
     if (action === "learn" && learn(state.samples, row, settings)) await persist("voice")
@@ -294,6 +303,7 @@ function session(ctx: WindowContext, blueprint: Blueprint, adapter: Adapter, aut
         return
       }
       if (ready()) {
+        if (auth.camp) return auth.openAccount()
         const ok = await dialog.ConfirmAsync({ title: "Switch workspace?", body: "Sign out here, then approve another workspace in your browser." })
         if (!ok || !current()) return
         const signingOut = auth.signOut()
@@ -302,7 +312,7 @@ function session(ctx: WindowContext, blueprint: Blueprint, adapter: Adapter, aut
         if (revision !== auth.revision) return
       }
       state.manual = false
-      if (auth.phase === "signed_out" || auth.phase === "error" || auth.phase === "expired") await auth.start()
+      if (!auth.supportsLimited && (auth.phase === "signed_out" || auth.phase === "error" || auth.phase === "expired")) await auth.start()
       return
     }
     if (failed) return storageError()
@@ -356,6 +366,9 @@ function session(ctx: WindowContext, blueprint: Blueprint, adapter: Adapter, aut
 }
 
 export function mountPlugin(blueprint: Blueprint, adapter: Adapter) {
+  if (!blueprint.workspaceDiscovery && blueprint.scopes.includes(workspaceSettings.scope)) {
+    blueprint = { ...blueprint, workspaceDiscovery: workspaceSettings }
+  }
   return plugin.defineWindow(ctx => {
     const layout = ctx.GetService("Layout")
     const sessions = ctx.GetService("Sessions")
@@ -363,6 +376,23 @@ export function mountPlugin(blueprint: Blueprint, adapter: Adapter) {
     const disk = ctx.GetService("Workspace")
     const signal = ctx.CreateSignal<[]>()
     const team = teammate(ctx, blueprint.teammate)
+    const contracts = ctx.GetService("Contracts")
+    const camp = contracts.Use<{ account: CampAccount | null; openAccount(): void }>("camp.smore.mcp")
+    const roster = contracts.Use("camp.teammates")
+    let integrated = !!roster.Get()
+    function account() {
+      try {
+        const channel = camp.Get()
+        if (!channel) {
+          if (roster.Get()) integrated = true
+          return integrated ? null : undefined
+        }
+        integrated = true
+        const info = channel.account
+        return info && typeof info.profile === "string" && info.profile.trim() &&
+          typeof info.workspaceId === "string" && info.workspaceId.trim() ? { profile: info.profile, workspaceId: info.workspaceId } : null
+      } catch { return null }
+    }
     let active: ReturnType<typeof session> | undefined
     let generation = 0
     let scope = ""
@@ -374,13 +404,19 @@ export function mountPlugin(blueprint: Blueprint, adapter: Adapter) {
       signal.Fire()
     }
     const auth = Grant(blueprint, ctx.GetService("Secrets"), ctx.GetService("Http"), loopback(ctx.GetService("Process")),
-      url => ctx.GetService("System").OpenExternal(url), () => route(false))
+      url => ctx.GetService("System").OpenExternal(url), () => route(false), account, () => camp.Get()?.openAccount(), ctx.GetService("Store"))
 
     function route(force: boolean) {
       if (disposed) return
       const routed = sessions.Routed()
       const local = routed && routed.serverId === "local" && server.IsLocal() && routed.directory
-      const next = local ? JSON.stringify([routed.serverId, routed.directory, routed.id, auth.phase === "ready" ? auth.workspace : ""]) : ""
+      if (local && auth.phase === "workspace" && auth.canDiscover && !auth.message && !auth.workspace) {
+        const client = Contract(blueprint, Transport(auth, () => !disposed && server.IsLocal() && sessions.Routed()?.serverId === "local"))
+        void findWorkspace(blueprint, auth, client.tools)
+      }
+      const profile = auth.phase === "ready" ? auth.camp?.profile : undefined
+      const next = local ? JSON.stringify([routed.serverId, routed.directory, routed.id, auth.phase === "ready" ? auth.workspace : "",
+        ...(profile ? [profile] : [])]) : ""
       if (!force && next === scope) return redraw()
       scope = next
       const id = ++generation
@@ -389,7 +425,7 @@ export function mountPlugin(blueprint: Blueprint, adapter: Adapter) {
       if (routed && local) {
         const { id: sessionId, directory } = routed
         function current() {
-          if (disposed || generation !== id) return false
+          if (disposed || generation !== id || !auth.aligned()) return false
           const now = sessions.Routed()
           return !!now && server.IsLocal() && now.id === sessionId && now.directory === directory && now.serverId === "local"
         }
@@ -412,6 +448,8 @@ export function mountPlugin(blueprint: Blueprint, adapter: Adapter) {
     ctx.AddCommand({ id: "dictate", title: `Dictate in ${blueprint.name}`, group: blueprint.name, section: "session",
       requiresSession: true, bind: "mod+alt+m", editable: true, enabled: () => !!active?.editable(), run: () => active?.dictate() })
     sessions.RoutedChanged.Connect(() => route(false))
+    camp.Changed.Connect(() => { if (!disposed) auth.rebind() })
+    roster.Changed.Connect(() => { if (!disposed) auth.rebind() })
     ctx.Disposing.Connect(() => { disposed = true; active?.dispose(); team.dispose(); auth.dispose() })
     route(true)
     void auth.restore()

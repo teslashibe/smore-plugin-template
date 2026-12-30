@@ -2,9 +2,10 @@ import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
 import { test } from "node:test"
-import { Grant, loopback, origin } from "../gui/core/grant.ts"
+import { blueprint as sample } from "../gui/blueprint.ts"
+import { Grant, loopback, origin, type CampAccount } from "../gui/core/grant.ts"
 import { Transport, pollReceipt } from "../gui/core/transport.ts"
-import { Contract, Refusal, refusal } from "../gui/core/contract.ts"
+import { Contract, Refusal, refusal, workspaceSettings } from "../gui/core/contract.ts"
 import type { Blueprint, RpcRequest, Result, Session } from "../gui/core/types.ts"
 
 const space = "11111111-2222-3333-4444-555555555555"
@@ -20,14 +21,15 @@ const resource = origin() + "/api/v1/mcp"
 const success = (request: RpcRequest, result: unknown) => ({ status: 200, json: { id: request.id, jsonrpc: "2.0", result } })
 const is = (code: string) => (error: unknown) => error instanceof Refusal && error.code === code
 
-function fixture() {
+function fixture(blueprint = spec, account?: () => CampAccount | null | undefined) {
   const vault = new Map<string, string>()
   const links: string[] = []
   const requests: HttpRequest[] = []
   let stopped = 0
   let expire: () => void = () => {}
   let accept: (url: string) => void = () => {}
-  const options = { refresh: true, reject: false, revocation: true, unavailable: false, forbidden: false, scope: "agents:read" }
+  const options = { refresh: true, reject: false, revocation: true, unavailable: false, forbidden: false,
+    scope: blueprint.scopes.join(" "), listed: blueprint.requiredTools.slice(), lookup: undefined as unknown }
   const secrets = {
     Available: () => !options.unavailable,
     GetAsync: async (key: string) => vault.get(key) ?? null,
@@ -49,21 +51,23 @@ function fixture() {
     if (request.url === origin() + "/oauth/revoke") return { ok: true }
     if (request.url !== resource) throw new Error("Unrecognized route")
     if (options.forbidden || (options.reject && request.headers?.Authorization === "Bearer private-access")) return { status: 401 }
-    return success(request.json, request.json.method === "tools/list" ? list : { structuredContent: { agents: [] } })
+    const tools = options.listed.map(name => ({ name, inputSchema: { type: "object" } }))
+    return { ok: true, ...success(request.json, request.json.method === "tools/list" ? { tools } :
+      options.lookup ?? { structuredContent: { agents: [] } }) }
   } } as HttpService
-  const grant = Grant(spec, secrets, http, (onAccept, onExpire) => {
+  const grant = Grant(blueprint, secrets, http, (onAccept, onExpire) => {
     accept = onAccept
     expire = onExpire
     return { ready: Promise.resolve({ port: 41234, verifier, challenge, state }), stop() { stopped++ } }
-  }, url => links.push(url), () => {})
-  const api = Contract(spec, Transport(grant))
+  }, url => links.push(url), () => {}, account)
+  const api = Contract(blueprint, Transport(grant))
   async function ready() {
     await grant.start()
     await grant.accept(callback)
     await grant.choose(space, api.tools)
     assert.equal(grant.phase, "ready")
   }
-  return { grant, api, vault, links, requests, options, ready, secrets,
+  return { grant, api, vault, links, requests, options, ready, secrets, http,
     stopped: () => stopped, expire: () => expire(), browser: (url: string) => accept(url) }
 }
 
@@ -201,10 +205,113 @@ test("wrong workspaces and partial consent never enable calls or persist an unve
   await partial.grant.start()
   await partial.grant.accept(callback)
   await partial.grant.choose(space, partial.api.tools)
-  assert.equal(partial.grant.phase, "workspace")
-  assert.match(partial.grant.message, /Sign out and approve/)
+  assert.equal(partial.grant.phase, "error")
+  assert.match(partial.grant.message, /approve the required access/)
+  assert.equal(partial.vault.size, 0)
   assert.equal(partial.grant.workspace, "")
   assert.ok(partial.requests.every(r => r.url !== resource))
+})
+
+test("the sample keeps just agents:read and cannot use another scope or infer an ID from agent data", async () => {
+  for (const blueprint of [sample, { ...sample, workspaceDiscovery: workspaceSettings }]) {
+    const f = fixture(blueprint)
+    await f.grant.start()
+    assert.equal(new URL(f.links[0]).searchParams.get("scope"), "agents:read")
+    await f.grant.accept(callback)
+    assert.equal(f.grant.supportsLimited, false)
+    assert.equal(f.grant.canDiscover, false)
+    await f.grant.discover(workspaceSettings.identify, f.api.tools)
+    assert.equal(f.requests.filter(req => req.url === resource).length, 0)
+    assert.equal(f.grant.workspace, "")
+    await f.grant.choose(space, f.api.tools)
+    assert.equal(f.grant.phase, "ready")
+    assert.equal(f.grant.readOnly, true)
+    assert.deepEqual(f.requests.filter(req => req.url === resource).map(req => req.json.method), ["tools/list"])
+  }
+})
+
+test("workspace settings discovery uses the approved read scope and verifies the returned ID before saving it", async () => {
+  const f = fixture({ ...spec, scopes: ["admin:read"], requiredTools: [workspaceSettings.tool], workspaceDiscovery: workspaceSettings })
+  await f.grant.start()
+  await f.grant.accept(callback)
+  assert.equal(f.grant.canDiscover, true)
+  for (const lookup of [{ structuredContent: { id: "bad" } }, { structuredContent: { id: [space] } },
+    { isError: true, structuredContent: { id: space } }, { structuredContent: { workspace_id: space } }]) {
+    f.options.lookup = lookup
+    await f.grant.discover(workspaceSettings.identify, f.api.tools)
+    assert.equal(f.grant.workspace, "")
+    assert.equal(f.grant.phase, "workspace")
+  }
+  assert.ok(f.requests.filter(req => req.url === resource).every(req => req.json.method === "tools/call"))
+  f.options.lookup = { content: [{ type: "text", text: JSON.stringify({ id: space, role: "admin", kind: "team" }) }] }
+  f.options.listed = []
+  await f.grant.discover(workspaceSettings.identify, f.api.tools)
+  assert.equal(f.grant.phase, "workspace")
+  assert.equal(JSON.parse([...f.vault.values()][0]).workspace, "")
+  f.options.listed = [workspaceSettings.tool]
+  await f.grant.discover(workspaceSettings.identify, f.api.tools)
+  assert.equal(f.grant.phase, "ready")
+  assert.equal(JSON.parse([...f.vault.values()][0]).workspace, space)
+  const [lookup, check] = f.requests.slice(-2)
+  assert.equal(lookup.headers?.["X-Workspace-ID"], undefined)
+  assert.deepEqual(lookup.json.params, { name: "smore_get_workspace_settings", arguments: { section: "workspace" } })
+  assert.equal(check.json.method, "tools/list")
+  assert.equal(check.headers?.["X-Workspace-ID"], space)
+})
+
+test("Camp verifies only its own workspace and refuses a restored grant after a profile change", async () => {
+  let camp: CampAccount | null = null
+  const f = fixture(sample, () => camp)
+  await f.grant.start()
+  assert.equal(f.requests.length, 0)
+  camp = { profile: "first", workspaceId: space }
+  f.grant.rebind()
+  await f.grant.start()
+  await f.grant.accept(callback)
+  assert.equal(f.grant.canDiscover, true)
+  await f.grant.choose("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", f.api.tools)
+  assert.equal(f.requests.filter(r => r.url === resource).length, 0)
+  await f.grant.choose(space, f.api.tools)
+  assert.equal(f.grant.phase, "ready")
+  assert.equal(f.requests.at(-1)?.headers?.["X-Workspace-ID"], space)
+  camp = { profile: "second", workspaceId: space }
+  f.grant.rebind()
+  await f.grant.restore()
+  assert.equal(f.grant.phase, "signed_out")
+  await assert.rejects(f.api.tools(), is("signed_out"))
+  assert.deepEqual(f.requests.filter(r => r.url === resource).map(r => r.json.method), ["tools/list"])
+})
+
+test("limited sign-in is explicit, filters optional tools and cannot gain permissions at refresh", async () => {
+  const full = { ...spec, scopes: ["agents:read", "agents:write"], optionalScopes: ["agents:write"],
+    toolScopes: { smore_create_agent: ["agents:write"] } }
+  const f = fixture(full)
+  assert.equal(f.grant.supportsLimited, true)
+  await f.grant.start()
+  assert.equal(new URL(f.links[0]).searchParams.get("scope"), "agents:read agents:write")
+  await f.grant.accept(callback.replace(`code=${code}`, "error=invalid_scope"))
+  assert.match(f.grant.message, /Read-only sign-in/)
+  assert.equal(f.links.length, 1)
+  await f.grant.start("limited")
+  assert.equal(new URL(f.links[1]).searchParams.get("scope"), "agents:read")
+  await f.grant.accept(callback)
+  assert.equal(f.grant.phase, "error")
+  assert.equal(f.vault.size, 0)
+  await f.grant.start("limited")
+  f.options.scope = "agents:read"
+  f.options.listed.push("smore_create_agent")
+  await f.grant.accept(callback)
+  await f.grant.choose(space, f.api.tools)
+  assert.equal(f.grant.readOnly, true)
+  assert.equal(f.grant.limited, true)
+  assert.deepEqual((await f.api.tools()).map(t => t.name), ["smore_list_agents"])
+  await assert.rejects(f.api.call("smore_create_agent", {}), is("missing_scope"))
+  f.options.reject = true
+  f.options.scope = full.scopes.join(" ")
+  await assert.rejects(f.api.call("smore_list_agents", {}), is("signed_out"))
+  assert.equal(f.grant.phase, "expired")
+  assert.equal(f.vault.size, 0)
+  assert.deepEqual(f.requests.filter(r => r.json?.method === "tools/call").map(r => r.json.params.name), ["smore_list_agents"])
 })
 
 test("cancelling during a slow keychain write removes the late credential", async () => {

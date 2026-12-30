@@ -15,6 +15,7 @@
     "verify": "bun run typecheck && bun run check-rules && bun run manifest && bun test",
     "scaffold": "bun scripts/scaffold.ts",
     "sync-core": "bun scripts/scaffold.ts --sync-core",
+    "sync-shared": "bun scripts/scaffold.ts --sync-shared",
     "sync-camp": "bun scripts/sync-camp.ts"
   },
   "devDependencies": {

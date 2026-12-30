@@ -8,7 +8,7 @@ const read = (file: string) => readFileSync(file, "utf8")
 const parts = ["AGENTS.md", "CLAUDE.md", "README.md", "LICENSE", "install.sh", "package.json",
   "gui/init.ts", "gui/blueprint.ts", "gui/adapter.ts", "gui/plugin.toml", "gui/icons/mic.svg",
   "scripts/check-rules.ts", "scripts/scaffold.ts", "scripts/sync-camp.ts",
-  "test/contract.test.ts", "test/core.test.ts", "test/rules.test.ts", "test/scaffold.test.ts"]
+  "test/auth.test.ts", "test/contract.test.ts", "test/core.test.ts", "test/rules.test.ts", "test/scaffold.test.ts"]
 
 function copy(root: string, out: string, name: string) {
   const file = join(out, name)
@@ -18,10 +18,27 @@ function copy(root: string, out: string, name: string) {
 
 export function syncCore(template: string, target: string) {
   if (manifest(template).id !== "smore-plugin-template") throw new Error("Choose a template checkout")
+  if (manifest(target).id === "smore-linkedin") throw new Error("Use sync-shared for the LinkedIn runtime")
   check(template)
   check(target)
   const core = join(template, "gui/core")
   for (const name of files(core)) copy(core, join(target, "gui/core"), name)
+}
+
+export function syncShared(template: string, target: string, checkOnly: boolean) {
+  if (manifest(template).id !== "smore-plugin-template") throw new Error("Choose a template checkout")
+  check(template)
+  files(target)
+  if (manifest(target).id === "smore-plugin-template") throw new Error("Choose a channel checkout")
+  const names = ["gui/core/tokens.ts", "gui/core/fieldGuide.ts", "gui/core/grant.ts", "gui/core/transport.ts"]
+  const changed = names.filter(name => !existsSync(join(target, name)) || read(join(template, name)) !== read(join(target, name)))
+  if (!changed.length) return
+  if (checkOnly) throw new Error(`Shared files differ: ${changed.join(", ")}`)
+  const stage = mkdtempSync(join(target, ".shared-"))
+  try {
+    for (const name of changed) copy(template, stage, name)
+    for (const name of changed) renameSync(join(stage, name), join(target, name))
+  } finally { rmSync(stage, { recursive: true, force: true }) }
 }
 
 interface Options {
@@ -81,8 +98,12 @@ if (import.meta.main) {
   const { values } = parseArgs({ args, options: {
     id: { type: "string" }, name: { type: "string" }, role: { type: "string" },
     command: { type: "string" }, out: { type: "string" }, from: { type: "string" }, "sync-core": { type: "boolean" },
+    "sync-shared": { type: "boolean" }, target: { type: "string" }, check: { type: "boolean" },
   } })
-  if (values["sync-core"]) {
+  if (values["sync-shared"]) {
+    if (!values.target) throw new Error("Provide --target <channel>")
+    syncShared(here, resolve(values.target), !!values.check)
+  } else if (values["sync-core"]) {
     if (!values.from) throw new Error("Provide --from <template>")
     syncCore(resolve(values.from), here)
   } else {

@@ -7,7 +7,7 @@ import { blueprint } from "../gui/blueprint.ts"
 import { adapter } from "../gui/adapter.ts"
 import type { Adapter, Blueprint, Teammate } from "../gui/core/types.ts"
 import { check, files, manifest } from "../scripts/check-rules.ts"
-import { scaffold, syncCore } from "../scripts/scaffold.ts"
+import { scaffold, syncCore, syncShared } from "../scripts/scaffold.ts"
 import { syncCamp } from "../scripts/sync-camp.ts"
 
 const root = resolve(import.meta.dir, "..")
@@ -44,8 +44,12 @@ test("mount registers a panel, commands and an optional teammate and isolates ma
     }
     const services: Record<string, unknown> = {
       Contracts: { Use: (id: string) => {
+        if (id === "camp.smore.mcp") return { Get: () => null, Changed: { Connect() {} } }
         expect(id).toBe("camp.teammates")
-        return { Get: () => team, Changed: { Connect: (f: () => void) => { providerChanged = f } } }
+        return { Get: () => team, Changed: { Connect: (f: () => void) => {
+          const previous = providerChanged
+          providerChanged = () => { previous?.(); f() }
+        } } }
       } },
       Sessions: { Routed: () => ({ id: session, serverId, directory }),
         RoutedChanged: { Connect: (f: () => void) => { route = f } } },
@@ -152,13 +156,15 @@ async function signedIn(channel: Adapter, check: (fixture: {
     let visible = true
     const saved = new Map<string, string>()
     const lookups: string[] = []
-    const spec = { ...blueprint, teammate: undefined, requiredTools: [] }
+    const spec = { ...blueprint, teammate: undefined, requiredTools: [], scopes: ["example:read", "example:write"],
+      permits: (name: string) => name === "smore_lookup_example" }
     const workspace = "11111111-2222-3333-4444-555555555555"
     const scope = JSON.stringify(["local", "/one", "session", workspace])
     saved.set(`.opencode/${spec.id}-lists.json`, JSON.stringify({
       version: 1, sessions: { [scope]: { settings: { tickCadence: cadence }, sources: ["watch"] } },
     }))
     const services: Record<string, unknown> = {
+      Contracts: { Use: () => ({ Get: () => undefined, Changed: { Connect() {} } }) },
       Sessions: { Routed: () => ({ id: "session", serverId: "local", directory: "/one" }), RoutedChanged: { Connect() {} } },
       Server: { IsLocal: () => true },
       Layout: { PanelState: () => visible ? "visible" : "closed" },
@@ -369,6 +375,16 @@ if (blueprint.id === "smore-plugin-template") test("scaffold rewrites identities
     expect(() => scaffold({ ...options, id: "smore-../escape", out })).toThrow()
     const path = join(out, "gui/core/tick.ts")
     writeFileSync(path, "export const changed = true\n")
+    expect(read(join(out, "test/auth.test.ts"))).toEqual(read(join(root, "test/auth.test.ts")))
+    for (const name of ["fieldGuide", "grant", "tokens", "transport"]) {
+      const shared = join(out, `gui/core/${name}.ts`)
+      writeFileSync(shared, "export const drift = true\n")
+      expect(() => syncShared(root, out, true)).toThrow(`${name}.ts`)
+      expect(read(shared)).toContain("drift")
+    }
+    syncShared(root, out, false)
+    syncShared(root, out, true)
+    expect(read(path)).toContain("changed")
     syncCore(root, out)
     for (const name of files(join(root, "gui/core"))) {
       expect(read(join(out, "gui/core", name))).toBe(read(join(root, "gui/core", name)))
