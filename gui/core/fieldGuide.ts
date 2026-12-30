@@ -22,6 +22,27 @@ export function FieldGuide(ui: UiLibrary, t: Palette) {
       },
     })
   }
+  function navigation(label: string, items: Tab[], value: string, disabled: boolean, select: (id: string) => void, width: number) {
+    const compact = width < 600
+    return ui.row({ key: "navigation", role: "group", label, w: "full", scrollX: true, align: "end" }, [
+      ...items.map(item => {
+        const selected = item.id === value
+        const count = item.count === undefined ? "" : String(item.count)
+        return ui.col({
+          key: `tab-${item.id}`, role: "tab", label: count ? `${item.label} (${count})` : item.label, selected,
+          focusable: true, disabled, hover: t.highlight, shrink: false,
+          onPress: () => { if (!disabled && !selected) select(item.id) },
+        }, [
+          ui.row({ align: "center", h: 38, px: compact ? 6 : space.m, gap: compact ? space.xs : space.s }, [
+            ui.text(item.label, { ...type.row, size: compact ? t.size.s : t.size.m, color: selected ? t.text : t.secondary }),
+            count ? ui.text(count, { ...type.caption, tabular: true, weight: "medium", color: t.secondary }) : null,
+          ]),
+          ui.col({ w: "full", h: 2, fill: selected ? t.text : t.border }, []),
+        ])
+      }),
+      ui.col({ grow: 1, h: 2, fill: t.border }, []),
+    ])
+  }
   function countedTabs(key: string, label: string, items: readonly string[], counts: Record<string, number>,
                        value: string, disabled: boolean, select: (id: string) => void, compact: boolean) {
     return ui.row({ key, role: "group", label, align: "center" }, items.map(id => {
@@ -55,5 +76,5 @@ export function FieldGuide(ui: UiLibrary, t: Palette) {
     return ui.field({ key: "search", editor, label, placeholder: label, icon: "magnifying-glass", clearable: true,
       w: full ? "full" : t.panel.searchWidth, h: 36 })
   }
-  return { heading, title, note, caption, frame, card, tabs, countedTabs, avatar, search }
+  return { heading, title, note, caption, frame, card, tabs, navigation, countedTabs, avatar, search }
 }
