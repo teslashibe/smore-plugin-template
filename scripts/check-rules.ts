@@ -10,7 +10,7 @@ const rule = "Do not add or retain code comments."
 const banned = /claude|anthropic|openai|firecrawl|scrapecreators|alexandria|pinned\s+session|in\s+chat\b|prose-1\b|ember(?:-reply)?-v1\b/i
 const sourceFile = /\.[cm]?[jt]sx?$/
 const hex = /^#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?$/
-const tokenFiles = /^(?:gui\/)?core\/(?:tokens|fieldGuide|signInApp|signInWeb)\.ts$/
+const tokenFiles = /^(?:gui\/)?core\/(?:tokens|signInApp)\.ts$/
 const read = (file: string) => readFileSync(file, "utf8")
 
 export function files(root: string) {
