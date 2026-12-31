@@ -8,8 +8,8 @@ const read = (file: string) => readFileSync(file, "utf8")
 const flame = "gui/icons/smore-flame.svg"
 const parts = ["AGENTS.md", "CLAUDE.md", "README.md", "LICENSE", "install.sh", "package.json",
   "gui/init.ts", "gui/blueprint.ts", "gui/adapter.ts", "gui/plugin.toml", "gui/icons/mic.svg", flame,
-  "scripts/check-rules.ts", "scripts/scaffold.ts", "scripts/sync-camp.ts",
-  "test/auth.test.ts", "test/contract.test.ts", "test/core.test.ts", "test/rules.test.ts", "test/scaffold.test.ts"]
+  "scripts/check-rules.ts", "scripts/scaffold.ts", "scripts/sync-camp.ts", "scripts/tokens.mjs", "scripts/tokens.source.css",
+  "test/auth.test.ts", "test/contract.test.ts", "test/core.test.ts", "test/rules.test.ts", "test/scaffold.test.ts", "test/tokens.test.ts"]
 
 function copy(root: string, out: string, name: string) {
   const file = join(out, name)

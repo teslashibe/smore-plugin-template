@@ -17,6 +17,7 @@
     "sync-core": "bun scripts/scaffold.ts --sync-core",
     "sync-shared": "bun scripts/scaffold.ts --sync-shared",
     "sync-sign-in": "bun scripts/sign-in.mjs",
+    "sync-tokens": "bun scripts/tokens.mjs",
     "sync-camp": "bun scripts/sync-camp.ts"
   },
   "devDependencies": {
