@@ -19,6 +19,8 @@ interface Team {
   setBadge(handle: string, count: number): void
 }
 
+const rebindGrace = 15000
+
 function teammate(ctx: WindowContext, descriptor?: Teammate) {
   if (!descriptor) return { badge(_count: number) {}, dispose() {} }
   const live = ctx.GetService("Contracts").Use<Team>("camp.teammates")
@@ -383,7 +385,8 @@ export function mountPlugin(blueprint: Blueprint, adapter: Adapter) {
     const contracts = ctx.GetService("Contracts")
     const camp = contracts.Use<{ account: CampAccount | null; openAccount(): void }>("camp.smore.mcp")
     const roster = contracts.Use("camp.teammates")
-    let integrated = !!roster.Get()
+    const bundled = ctx.GetService("App")?.PluginOptions?.()?.campSharedLogin === true
+    let integrated = bundled || !!roster.Get()
     function account() {
       try {
         const channel = camp.Get()
@@ -393,8 +396,9 @@ export function mountPlugin(blueprint: Blueprint, adapter: Adapter) {
         }
         integrated = true
         const info = channel.account
+        if (bundled && (typeof info?.sidebarRequest !== "function" || typeof info.result !== "function")) return null
         return info && typeof info.profile === "string" && info.profile.trim() &&
-          typeof info.workspaceId === "string" && info.workspaceId.trim() ? { profile: info.profile, workspaceId: info.workspaceId } : null
+          typeof info.workspaceId === "string" && info.workspaceId.trim() ? info : null
       } catch { return null }
     }
     let active: ReturnType<typeof session> | undefined
@@ -402,9 +406,32 @@ export function mountPlugin(blueprint: Blueprint, adapter: Adapter) {
     let scope = ""
     let disposed = false
 
+    let heldBadge = 0
+    let heldRevision = -1
+    let holdUntil = 0
     function redraw() {
       if (disposed) return
-      team.badge(active?.state.items.filter(row => row.state === "pending").length ?? 0)
+      const revision = auth.phase === "ready" ? auth.revision : -1
+      if (revision !== heldRevision) {
+        heldRevision = revision
+        heldBadge = 0
+        holdUntil = 0
+      }
+      const live = active?.current() === true ? active : undefined
+      if (live) {
+        heldBadge = live.state.items.filter(row => row.state === "pending").length
+        holdUntil = 0
+      } else if (heldBadge && !holdUntil) {
+        holdUntil = Date.now() + rebindGrace
+        task.delay(rebindGrace / 1000, () => {
+          if (!disposed && holdUntil && Date.now() >= holdUntil) {
+            heldBadge = 0
+            holdUntil = 0
+            redraw()
+          }
+        })
+      }
+      team.badge(live ? live.state.items.filter(row => row.state === "pending").length : holdUntil && Date.now() < holdUntil ? heldBadge : 0)
       signal.Fire()
     }
     const auth = Grant(blueprint, ctx.GetService("Secrets"), ctx.GetService("Http"), loopback(ctx.GetService("Process")),
@@ -442,18 +469,23 @@ export function mountPlugin(blueprint: Blueprint, adapter: Adapter) {
     function render(view: View, part: "panel" | "sidebar", props?: PanelProps) {
       signal.Version()
       if (active?.current()) return active.surface(view, props)[part]()
+      if (part === "sidebar") return null
       return ui.text("Open a local session to review drafts.", { color: Tokens(view.dark).secondary })
     }
     ctx.AddPanel({ id: "main", title: blueprint.name, description: blueprint.role, icon: "speech-bubble",
       width: tokens.panel.width, render: (view, props) => render(view, "panel", props), onClose: () => active?.close() })
-    ctx.AddSlot({ id: "sidebar", at: "sidebar.section", render: view => render(view, "sidebar") })
+    ctx.AddSlot({ id: "sidebar", at: "sidebar.section", render: view => {
+      roster.Generation?.()
+      if (integrated || roster.Get()) return null
+      return render(view, "sidebar")
+    } })
     ctx.AddCommand({ id: "open", title: blueprint.name, group: blueprint.name, section: "session", requiresSession: true,
       bind: blueprint.shortcut, slash: { name: blueprint.slash.slice(1) }, run: () => layout.TogglePanel("main") })
     ctx.AddCommand({ id: "dictate", title: `Dictate in ${blueprint.name}`, group: blueprint.name, section: "session",
       requiresSession: true, bind: "mod+alt+m", editable: true, enabled: () => !!active?.editable(), run: () => active?.dictate() })
     sessions.RoutedChanged.Connect(() => route(false))
     camp.Changed.Connect(() => { if (!disposed) auth.rebind() })
-    roster.Changed.Connect(() => { if (!disposed) auth.rebind() })
+    roster.Changed.Connect(() => { if (!disposed) { auth.rebind(); redraw() } })
     ctx.Disposing.Connect(() => { disposed = true; active?.dispose(); team.dispose(); auth.dispose() })
     route(true)
     void auth.restore()

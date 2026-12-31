@@ -9,6 +9,8 @@ const sdk = dirname(require.resolve("@opencode/plugin/gui-experimental/plugin.sc
 const rule = "Do not add or retain code comments."
 const banned = /claude|anthropic|openai|firecrawl|scrapecreators|alexandria|pinned\s+session|in\s+chat\b|prose-1\b|ember(?:-reply)?-v1\b/i
 const sourceFile = /\.[cm]?[jt]sx?$/
+const hex = /^#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?$/
+const tokenFiles = /^(?:gui\/)?core\/(?:tokens|fieldGuide|signInApp|signInWeb)\.ts$/
 const read = (file: string) => readFileSync(file, "utf8")
 
 export function files(root: string) {
@@ -75,6 +77,23 @@ export function scan(name: string, text: string, ui: boolean) {
       const value = literal(node)
       if (value !== undefined && banned.test(value) && !draftModel(name, node)) fail(node.getStart(source), "vendor or agent wording")
       if (ts.isIdentifier(node) && /(?:Manager|Helper|Utils|ServiceImpl)$/.test(node.text)) fail(node.getStart(source), "use a concrete noun")
+      if ((ts.isPropertyAssignment(node) || ts.isPropertySignature(node)) && ts.isIdentifier(node.name) && node.name.text === "standalone") {
+        fail(node.getStart(source), "the standalone flag is gone; Camp passes sign-in through the channel account")
+      }
+      if (ts.isStringLiteralLike(node) && hex.test(node.text) && !tokenFiles.test(name)) {
+        fail(node.getStart(source), "use a token from gui/core/tokens.ts instead of a colour literal")
+      }
+      if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "AddSlot") {
+        const spec = node.arguments[0]
+        if (ts.isObjectLiteralExpression(spec)) {
+          const named = (key: string) => spec.properties.find(p => ts.isPropertyAssignment(p) && p.name.getText(source).replace(/["']/g, "") === key)
+          const at = named("at"), render = named("render")
+          if (at && ts.isPropertyAssignment(at) && ts.isStringLiteralLike(at.initializer) && at.initializer.text === "sidebar.section" && render && ts.isPropertyAssignment(render) &&
+              !/if\s*\([^)]*(?:integrated|roster\.Get\(\))[^)]*\)\s*return null/.test(render.initializer.getText(source))) {
+            fail(node.getStart(source), "hide the sidebar row when Camp provides the teammate")
+          }
+        }
+      }
     }
     ts.forEachChild(node, visit)
   }

@@ -32,6 +32,21 @@ test("visible text rejects vendor and agent names in literals, templates and JSX
   scan("tests.ts", 'const vendor = "anthropic"', false)
 })
 
+test("Camp learnings: no standalone flag, a hidden sidebar row when integrated, and no colour literals outside the token files", () => {
+  expect(() => scan("gui/core/runtime.ts", 'const channel = contracts.Use<{ standalone?: boolean }>("camp.smore.mcp")', true))
+    .toThrow(/standalone flag/)
+  scan("gui/core/runtime.ts", 'const standalone = !member ? Folder(disk) : undefined', true)
+  const hidden = 'ctx.AddSlot({ id: "sidebar", at: "sidebar.section", render: view => { if (integrated || roster.Get()) return null; return render(view, "sidebar") } })'
+  scan("gui/core/runtime.ts", hidden, true)
+  scan("gui/core/runtime.ts", hidden.replace("integrated || roster.Get()", "roster.Get()"), true)
+  expect(() => scan("gui/core/runtime.ts", 'ctx.AddSlot({ id: "sidebar", at: "sidebar.section", render: view => render(view, "sidebar") })', true))
+    .toThrow(/hide the sidebar row/)
+  scan("gui/core/panel.ts", 'ui.text("Open", { color: Tokens(view.dark).flame })', true)
+  expect(() => scan("gui/core/panel.ts", 'ui.text("Open", { color: "#FF6A2B" })', true)).toThrow(/token from/)
+  scan("gui/core/tokens.ts", 'export const palette = { flame: "#FF6A2B" }', true)
+  scan("gui/core/fieldGuide.ts", 'ui.frame({ border: "#2F382E80" }, [])', true)
+  scan("gui/blueprint.ts", 'const face = "<svg><rect fill=#DCE4DA /></svg>"', true)
+})
 test("a writer ID is only valid in the model argument of its own draft request", () => {
   for (const name of ["gui/adapter.ts", "adapter.ts"]) {
     for (const [tool, model] of [["reddit_post", "ember-v1"], ["reddit_reply", "ember-reply-v1"], ["linkedin_message", "prose-1"]]) {

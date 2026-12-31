@@ -20,7 +20,7 @@ test("mount registers a panel, commands and an optional teammate and isolates ma
   mock.module("@opencode/ui", () => ({ default: ui }))
   const { mountPlugin } = await import("../gui/core/runtime.ts")
   const previous = Object.getOwnPropertyDescriptor(globalThis, "task")
-  Object.defineProperty(globalThis, "task", { configurable: true, value: { delay: () => { throw new Error("Unrequested timer") } } })
+  Object.defineProperty(globalThis, "task", { configurable: true, value: { delay: () => 0 } })
   try {
     let panel!: PanelSpec
     let sidebar!: { at: string; render(view: View): unknown }
@@ -53,7 +53,7 @@ test("mount registers a panel, commands and an optional teammate and isolates ma
       } },
       Sessions: { Routed: () => ({ id: session, serverId, directory }),
         RoutedChanged: { Connect: (f: () => void) => { route = f } } },
-      Layout: { PanelState: () => "visible", OpenPanel: (id: string) => opens.push(id) },
+      Layout: { PanelState: () => "visible", OpenPanel: (id: string) => opens.push(id), TogglePanel: (id: string) => opens.push(id) },
       Server: { IsLocal: () => true },
       Workspace: {
         StatAsync: async (path: string) => ({ exists: saved.has(path) }),
@@ -98,8 +98,8 @@ test("mount registers a panel, commands and an optional teammate and isolates ma
     expect(events.at(-1)).toEqual(["handle", 1])
     providerChanged()
     expect(events.slice(-3)).toEqual(["handle", registration, ["handle", 1]])
-    const old = sidebar.render({ dark: false } as View) as { args: [{ onPress(): void }] }
-    old.args[0].onPress()
+    expect(sidebar.render({ dark: false } as View)).toBeNull()
+    commands[0].run!()
     expect(opens).toEqual(["main"])
     for (const [id, dir, visible] of [["two", "/local", false], ["one", "/other", false], ["one", "/local", true]] as const) {
       session = id
@@ -109,8 +109,8 @@ test("mount registers a panel, commands and an optional teammate and isolates ma
       await press("manual")
       expect(JSON.stringify(render()).includes("A private draft")).toBe(visible)
     }
-    old.args[0].onPress()
-    expect(opens).toEqual(["main"])
+    commands[0].run!()
+    expect(opens).toEqual(["main", "main"])
     serverId = "remote"
     route()
     await settle()
