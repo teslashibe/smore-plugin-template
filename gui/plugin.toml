@@ -4,4 +4,4 @@ version = "0.1.0"
 contract = "1.22"
 entry = "init.ts"
 description = "Review and compose drafts from the sidebar"
-capabilities = ["network", "process", "secrets", "workspace-write", "microphone", "server-rpc"]
+capabilities = ["network", "process", "secrets", "workspace-write", "microphone", "server-rpc", "embeds"]

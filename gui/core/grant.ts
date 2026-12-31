@@ -22,7 +22,6 @@ interface Pending extends Challenge {
   redirect: string
   client: string
   url: string
-  scopes: string[]
 }
 
 interface Credential {
@@ -153,7 +152,6 @@ export function Grant(blueprint: Blueprint, secrets: SecretsService, http: HttpS
   const version = () => session?.Get().generation ?? 0
   const full = [...new Set(blueprint.scopes)]
   const required = full.filter(scope => !blueprint.optionalScopes?.includes(scope))
-  const supportsLimited = required.length > 0 && required.length < full.length && required.every(scope => scope.endsWith(":read"))
   let phase: Phase = "signed_out"
   let pending: Pending | undefined
   let listener: Listener | undefined
@@ -300,16 +298,14 @@ export function Grant(blueprint: Blueprint, secrets: SecretsService, http: HttpS
     if (!code) return show("waiting", "Paste the complete return address from this sign-in.")
     pending = undefined
     listener?.stop()
-    if (code === "invalid_scope") return show("signed_out", supportsLimited && request.scopes.length > required.length
-      ? "Some permissions are unavailable. Choose Read-only sign-in to continue."
-      : "This workspace doesn’t offer the required permissions. Check access with your S’more admin.")
+    if (code === "invalid_scope") return show("signed_out", "This workspace doesn’t offer the required permissions. Check access with your S’more admin.")
     if (code === "denied") return show("signed_out", "Access was declined.")
     show("waiting", "Finishing sign-in…")
     try {
       const grant = await token(request.client, { grant_type: "authorization_code", code,
         redirect_uri: request.redirect, code_verifier: request.verifier })
       if (!current(attempt)) return
-      if (!permitted(grant.scopes, request.scopes)) {
+      if (!permitted(grant.scopes, full)) {
         return show("error", "The permissions didn’t match. Sign in again and approve the required access.")
       }
       credential = grant
@@ -329,15 +325,13 @@ export function Grant(blueprint: Blueprint, secrets: SecretsService, http: HttpS
     }
   }
 
-  async function start(mode: "full" | "limited" = "full") {
+  async function start() {
     if (!aligned()) return rebind()
     if (credential || removePending) return
     if (camp === null) return openAccount()
     const attempt = reset()
-    const scopes = mode === "full" ? full : mode === "limited" ? required : []
-    if (!scopes.length || scopes.some(scope => !scope || /\s/.test(scope)) ||
-        (mode === "limited" && !supportsLimited)) {
-      return show("error", "Check the permissions for this sign-in option.")
+    if (!full.length || full.some(scope => !scope || /\s/.test(scope))) {
+      return show("error", "Check the permissions for this plugin.")
     }
     show("waiting", "Opening sign-in…")
     try {
@@ -362,10 +356,10 @@ export function Grant(blueprint: Blueprint, secrets: SecretsService, http: HttpS
       const client = result.json?.client_id
       if (!result.ok || !validToken(client)) throw new Error()
       const url = base + "/oauth/authorize?" + form({
-        client_id: client, redirect_uri: redirect, response_type: "code", scope: scopes.join(" "),
+        client_id: client, redirect_uri: redirect, response_type: "code", scope: full.join(" "),
         resource, state: challenge.state, code_challenge: challenge.challenge, code_challenge_method: "S256",
       })
-      pending = { ...challenge, client, redirect, url, scopes }
+      pending = { ...challenge, client, redirect, url }
       show("waiting")
       reopen()
     } catch {
@@ -523,7 +517,7 @@ export function Grant(blueprint: Blueprint, secrets: SecretsService, http: HttpS
   }
 
   const subscription = session?.Changed?.Connect(sync)
-  return { start, accept, reopen, restore, choose, discover, signOut, post, rebind, aligned, openAccount, supportsLimited,
+  return { start, accept, reopen, restore, choose, discover, signOut, post, rebind, aligned, openAccount,
     get canDiscover() { sync(); return !!camp || !!lookup() },
     dispose() { subscription?.Disconnect(); return reset() },
     get camp() { return camp },

@@ -3,15 +3,92 @@ import { mock, test } from "bun:test"
 import { blueprint as sample } from "../gui/blueprint.ts"
 import { adapter } from "../gui/adapter.ts"
 import { origin, type CampAccount } from "../gui/core/grant.ts"
+import { SignInWeb, signInDocument, type WebPage } from "../gui/core/signInWeb.ts"
 import type { Blueprint } from "../gui/core/types.ts"
 
 const workspaceId = "11111111-2222-3333-4444-555555555555"
 const account = { profile: "first", workspaceId }
 const resource = origin() + "/api/v1/mcp"
 const flush = () => new Promise<void>(resolve => setImmediate(resolve))
-type Widget = { key?: string; text?: string; children?: Widget[]; onPress?(): void; onChange?(event: { value: string }): void }
+type Widget = { key?: string; text?: string; label?: string; role?: string; fill?: string; minH?: number; children?: Widget[]; onPress?(): void; onChange?(event: { value: string }): void }
 const widgets = new Proxy({}, { get: () => (props: object | string, children?: Widget[]) =>
   ({ ...typeof props === "string" ? { text: props } : props, children: Array.isArray(children) ? children.filter(Boolean) : [] }) })
+
+test("embedded sign-in isolates actions, comments and stale messages and falls back after a failed mount", async () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "task")
+  Object.defineProperty(globalThis, "task", { configurable: true, value: { defer: queueMicrotask, delay: () => ({}), cancel() {} } })
+  const actions: string[] = []
+  let version = 0, available = false, works = true, visible = true
+  let message!: (id: string, value: unknown) => void
+  let change!: (id: string) => void
+  const embeds = {
+    Available: () => available,
+    async CreateAsync({ html }: { html: string }) {
+      assert.equal(html, signInDocument)
+      assert.match(html, /default-src 'none'/)
+      assert.match(html, /data:font\/woff2;base64,/)
+      assert.match(html, /class="[^"]*pub-nav/)
+      assert.doesNotMatch(html, /type="email"|type="password"/)
+      return "surface"
+    },
+    State: () => ({ status: works ? "ready" : "failed" }),
+    EvalAsync: async (_: string, expression: string) => expression.startsWith("regionAt(") ? "field" : true,
+    PostMessage: (_: string, model: { version: number }) => { version = model.version; return true },
+    Changed: { Connect(fn: typeof change) { change = fn; return { Disconnect() {} } } },
+    Message: { Connect(fn: typeof message) { message = fn; return { Disconnect() {} } } },
+    Close: (id: string) => actions.push("close:" + id),
+  }
+  const ctx = { GetService: (name: string) => name === "Embeds" ? embeds : name === "Layout" ?
+    { PanelState: () => visible ? "visible" : "hidden" } : { OpenExternal: (link: string) => actions.push(link) } } as unknown as WindowContext
+  const page: WebPage = { key: "sign-in", title: "Sign in", lede: "Continue", signup: true, actions: [
+    { key: "signIn", text: "Sign in", disabled: false, primary: true, onPress: () => actions.push("login") },
+  ] }
+  const surface = SignInWeb(ctx, widgets as UiLibrary, () => true, () => {})
+  try {
+    assert.equal(surface.render(page), undefined)
+    available = true
+    assert.ok(surface.render(page))
+    await flush()
+    assert.ok(version)
+    const old = version
+    message("other", { version, key: "signIn" })
+    message("surface", { version, key: "https://example.com/" })
+    visible = false
+    message("surface", { version, key: "signIn" })
+    visible = true
+    message("surface", { version, key: "https://makesmores.com/terms" })
+    surface.render({ ...page, inspect: name => actions.push(name) })
+    message("surface", { version, key: "signIn" })
+    await flush()
+    message("surface", { version, key: "signIn" })
+    message("surface", { version, region: "private" })
+    message("surface", { version, region: "button" })
+    const picked: string[][] = []
+    const pick = (name: string, anchor: string, file: string) => { picked.push([name, anchor, file]) }
+    await surface.describe(-0.1, 0.8, pick)
+    await surface.describe(0.4, 0.6, pick)
+    const pending = surface.describe(0.5, 0.2, pick)
+    surface.render(page)
+    await pending
+    await surface.describe(0.4, 0.6, pick)
+    assert.deepEqual(picked, [["Account field", "export const signInDocument", "signInWeb"]])
+    await flush()
+    message("surface", { version: old, key: "signIn" })
+    message("surface", { version, key: "signIn" })
+    surface.render({ ...page, key: "waiting", manual: () => actions.push("manual"), actions: [] })
+    await flush()
+    message("surface", { version, key: "#manual" })
+    works = false
+    change("surface")
+    assert.equal(surface.render(page), undefined)
+    message("surface", { version, key: "#manual" })
+    assert.deepEqual(actions, ["https://makesmores.com/terms", "Sign-in button", "login", "manual", "close:surface"])
+  } finally {
+    surface.close()
+    if (previous) Object.defineProperty(globalThis, "task", previous)
+    else Reflect.deleteProperty(globalThis, "task")
+  }
+})
 
 async function windowFixture(blueprint: Blueprint, camp?: CampAccount | null, restore = false) {
   mock.module("@opencode/plugin", () => ({ default: { defineWindow: (setup: unknown) => setup } }))
@@ -75,7 +152,7 @@ async function windowFixture(blueprint: Blueprint, camp?: CampAccount | null, re
     visit(panel.render({ dark: false } as View, {} as PanelProps) as unknown as Widget)
     return nodes
   }
-  return { requests, links, dispose: close, text: () => tree().map(node => node.text).join("\n"),
+  return { requests, links, tree, dispose: close, text: () => tree().map(node => node.text).join("\n"),
     widget: (key: string) => tree().find(node => node.key === key), saved: () => JSON.parse(saved),
     prompts: () => prompts, accountOpens: () => accountOpens, setCamp(next?: CampAccount | null) { camp = next; rebind() } }
 }
@@ -90,7 +167,8 @@ test("the sample binds a pending Camp grant automatically and closes the workspa
     assert.equal(f.prompts(), 0)
     f.setCamp(undefined)
     await flush()
-    assert.match(f.text(), /Open Camp account/)
+    assert.match(f.text(), /Choose your S’more account in Camp/)
+    assert.equal(f.widget("signIn")?.label, "Sign in")
     assert.equal(f.widget("page"), undefined)
     f.setCamp(null)
     f.widget("signIn")?.onPress?.()
@@ -130,15 +208,27 @@ test("a channel already granted admin:read finds and verifies the workspace thro
   } finally { f.dispose() }
 })
 
-test("channels with optional writes let the user choose Full or Read-only before opening the browser", async () => {
-  for (const action of ["signIn", "limited"]) {
-    const f = await windowFixture({ ...sample, scopes: ["agents:read", "agents:write"], optionalScopes: ["agents:write"] })
-    try {
-      assert.equal(f.widget("signIn")?.text, "Full sign-in")
-      assert.equal(f.widget("limited")?.text, "Read-only sign-in")
-      f.widget(action)?.onPress?.()
-      await flush()
-      assert.equal(new URL(f.links[0]).searchParams.get("scope"), action === "limited" ? "agents:read" : "agents:read agents:write")
-    } finally { f.dispose() }
-  }
+test("a single Sign in button requests every configured scope, including optional writes", async () => {
+  const f = await windowFixture({ ...sample, scopes: ["agents:read", "agents:write"], optionalScopes: ["agents:write"] })
+  try {
+    assert.deepEqual(f.tree().filter(n => n.role === "button").map(n => n.label), ["Sign in"])
+    assert.equal(f.widget("limited"), undefined)
+    assert.doesNotMatch(f.text(), /Full sign-in|Read-only sign-in/)
+    assert.match(f.text(), /One account for the app, console and docs/)
+    const signIn = f.widget("signIn")!
+    assert.equal(signIn.fill, "#FF6A2B")
+    assert.equal(signIn.minH, 36)
+    assert.equal(signIn.children?.[0].text, "Sign in")
+    assert.equal(f.requests.length, 0)
+    signIn.onPress!()
+    await flush()
+    assert.equal(new URL(f.links[0]).searchParams.get("scope"), "agents:read agents:write")
+    assert.match(f.text(), /Step 2 of 3/)
+    assert.ok(f.widget("paste"))
+    assert.equal(f.widget("signIn"), undefined)
+    f.widget("cancel")!.onPress!()
+    await flush()
+    assert.equal(f.widget("signIn")?.label, "Sign in")
+    assert.equal(f.links.length, 1)
+  } finally { f.dispose() }
 })

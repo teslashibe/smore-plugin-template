@@ -10,6 +10,7 @@ import { Tick } from "./tick"
 import { Voice, examples, learn, suggest } from "./voice"
 import { Settings, allowed, titles, settingsView, type Setting } from "./settings"
 import { Surface, type ViewState, type Action } from "./surface"
+import { SignInWeb } from "./signInWeb"
 import { Tokens, tokens } from "./tokens"
 
 interface Team {
@@ -63,6 +64,7 @@ function session(ctx: WindowContext, blueprint: Blueprint, adapter: Adapter, aut
     manual: false, setup: false, message: "", busy: true, recording: false, editor, sources: ctx.CreateEditor(),
   }
   const ready = () => current() && auth.phase === "ready"
+  const signIn = SignInWeb(ctx, ui, () => current() && !state.manual && auth.phase !== "ready", redraw)
   const client = Contract(blueprint, Transport(auth, current))
   const api: API = {
     async tools(refresh) {
@@ -182,6 +184,7 @@ function session(ctx: WindowContext, blueprint: Blueprint, adapter: Adapter, aut
   }
 
   function close() {
+    signIn.close()
     panelVersion++
     state.review?.decide(false)
     voice.cancel()
@@ -203,10 +206,10 @@ function session(ctx: WindowContext, blueprint: Blueprint, adapter: Adapter, aut
   async function perform(action: Action, id?: string) {
     const version = panelVersion
     if (action === "reload") return reload()
-    if (action === "manual") { state.manual = true; return }
-    if (action === "signIn" || action === "limited") {
+    if (action === "manual") { state.manual = true; signIn.close(); return }
+    if (action === "signIn") {
       state.manual = false
-      return auth.start(action === "limited" ? "limited" : "full")
+      return auth.start()
     }
     if (action === "reopen") return auth.reopen()
     if (action === "cancel") return auth.phase === "workspace" || auth.removalFailed ? auth.signOut() : auth.cancel()
@@ -312,7 +315,7 @@ function session(ctx: WindowContext, blueprint: Blueprint, adapter: Adapter, aut
         if (revision !== auth.revision) return
       }
       state.manual = false
-      if (!auth.supportsLimited && (auth.phase === "signed_out" || auth.phase === "error" || auth.phase === "expired")) await auth.start()
+      if (auth.phase === "signed_out" || auth.phase === "error" || auth.phase === "expired") await auth.start()
       return
     }
     if (failed) return storageError()
@@ -359,8 +362,9 @@ function session(ctx: WindowContext, blueprint: Blueprint, adapter: Adapter, aut
     else if (editable()) act("dictate")
   })
   return { load, state, current, editable, dictate: () => act("dictate"), close,
-    surface: (view: View) => Surface(ui, Tokens(view.dark), blueprint, state, auth, act, change, settingsView,
-      (key, field) => { if (!state.recording) void run(() => configure(key, field)) }),
+    surface: (view: View, props?: PanelProps) => Surface(ui, Tokens(view.dark), blueprint, state, auth, act, change, settingsView,
+      (key, field) => { if (!state.recording) void run(() => configure(key, field)) }, props,
+      url => { if (current()) ctx.GetService("System").OpenExternal(url) }, signIn.render),
     dispose() { tick.dispose(); close() },
   }
 }
@@ -435,13 +439,13 @@ export function mountPlugin(blueprint: Blueprint, adapter: Adapter) {
       }
       redraw()
     }
-    function render(view: View, part: "panel" | "sidebar") {
+    function render(view: View, part: "panel" | "sidebar", props?: PanelProps) {
       signal.Version()
-      if (active?.current()) return active.surface(view)[part]()
+      if (active?.current()) return active.surface(view, props)[part]()
       return ui.text("Open a local session to review drafts.", { color: Tokens(view.dark).secondary })
     }
     ctx.AddPanel({ id: "main", title: blueprint.name, description: blueprint.role, icon: "speech-bubble",
-      width: tokens.panel.width, render: view => render(view, "panel"), onClose: () => active?.close() })
+      width: tokens.panel.width, render: (view, props) => render(view, "panel", props), onClose: () => active?.close() })
     ctx.AddSlot({ id: "sidebar", at: "sidebar.section", render: view => render(view, "sidebar") })
     ctx.AddCommand({ id: "open", title: blueprint.name, group: blueprint.name, section: "session", requiresSession: true,
       bind: blueprint.shortcut, slash: { name: blueprint.slash.slice(1) }, run: () => layout.TogglePanel("main") })

@@ -376,6 +376,13 @@ if (blueprint.id === "smore-plugin-template") test("scaffold rewrites identities
     const path = join(out, "gui/core/tick.ts")
     writeFileSync(path, "export const changed = true\n")
     expect(read(join(out, "test/auth.test.ts"))).toEqual(read(join(root, "test/auth.test.ts")))
+    const flame = join(out, "gui/icons/smore-flame.svg")
+    const original = read(join(root, "gui/icons/smore-flame.svg"))
+    expect(read(flame)).toEqual(original)
+    rmSync(flame)
+    expect(() => syncShared(root, out, true)).toThrow("smore-flame.svg")
+    syncShared(root, out, false)
+    expect(read(flame)).toEqual(original)
     for (const name of ["fieldGuide", "grant", "tokens", "transport"]) {
       const shared = join(out, `gui/core/${name}.ts`)
       writeFileSync(shared, "export const drift = true\n")
@@ -385,7 +392,9 @@ if (blueprint.id === "smore-plugin-template") test("scaffold rewrites identities
     syncShared(root, out, false)
     syncShared(root, out, true)
     expect(read(path)).toContain("changed")
+    rmSync(flame)
     syncCore(root, out)
+    expect(read(flame)).toEqual(original)
     for (const name of files(join(root, "gui/core"))) {
       expect(read(join(out, "gui/core", name))).toBe(read(join(root, "gui/core", name)))
     }

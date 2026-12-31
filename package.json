@@ -16,12 +16,16 @@
     "scaffold": "bun scripts/scaffold.ts",
     "sync-core": "bun scripts/scaffold.ts --sync-core",
     "sync-shared": "bun scripts/scaffold.ts --sync-shared",
+    "sync-sign-in": "bun scripts/sign-in.mjs",
     "sync-camp": "bun scripts/sync-camp.ts"
   },
   "devDependencies": {
     "@opencode/plugin": "2.6.6",
     "@types/bun": "1.4.3",
     "ajv": "8.17.1",
+    "postcss": "8.5.6",
+    "react": "19.1.0",
+    "react-dom": "19.1.0",
     "typescript": "5.9.3"
   }
 }

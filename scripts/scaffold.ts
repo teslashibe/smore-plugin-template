@@ -5,8 +5,9 @@ import { check, files, manifest } from "./check-rules.ts"
 
 const here = resolve(import.meta.dir, "..")
 const read = (file: string) => readFileSync(file, "utf8")
+const flame = "gui/icons/smore-flame.svg"
 const parts = ["AGENTS.md", "CLAUDE.md", "README.md", "LICENSE", "install.sh", "package.json",
-  "gui/init.ts", "gui/blueprint.ts", "gui/adapter.ts", "gui/plugin.toml", "gui/icons/mic.svg",
+  "gui/init.ts", "gui/blueprint.ts", "gui/adapter.ts", "gui/plugin.toml", "gui/icons/mic.svg", flame,
   "scripts/check-rules.ts", "scripts/scaffold.ts", "scripts/sync-camp.ts",
   "test/auth.test.ts", "test/contract.test.ts", "test/core.test.ts", "test/rules.test.ts", "test/scaffold.test.ts"]
 
@@ -22,6 +23,7 @@ export function syncCore(template: string, target: string) {
   check(template)
   check(target)
   const core = join(template, "gui/core")
+  copy(template, target, flame)
   for (const name of files(core)) copy(core, join(target, "gui/core"), name)
 }
 
@@ -30,14 +32,18 @@ export function syncShared(template: string, target: string, checkOnly: boolean)
   check(template)
   files(target)
   if (manifest(target).id === "smore-plugin-template") throw new Error("Choose a channel checkout")
-  const names = ["gui/core/tokens.ts", "gui/core/fieldGuide.ts", "gui/core/grant.ts", "gui/core/transport.ts"]
+  const names = ["gui/core/tokens.ts", "gui/core/fieldGuide.ts", "gui/core/grant.ts", "gui/core/transport.ts", flame,
+    "gui/core/signInWeb.ts", "gui/core/signInApp.ts", "gui/core/FunnelDisplay-OFL.txt", "gui/core/Geist-OFL.txt", "gui/core/Tailwind-LICENSE.txt"]
   const changed = names.filter(name => !existsSync(join(target, name)) || read(join(template, name)) !== read(join(target, name)))
   if (!changed.length) return
   if (checkOnly) throw new Error(`Shared files differ: ${changed.join(", ")}`)
   const stage = mkdtempSync(join(target, ".shared-"))
   try {
     for (const name of changed) copy(template, stage, name)
-    for (const name of changed) renameSync(join(stage, name), join(target, name))
+    for (const name of changed) {
+      mkdirSync(dirname(join(target, name)), { recursive: true })
+      renameSync(join(stage, name), join(target, name))
+    }
   } finally { rmSync(stage, { recursive: true, force: true }) }
 }
 
@@ -65,6 +71,8 @@ export function scaffold({ id, name, role, command, out }: Options, root = here)
     for (const file of parts) copy(root, stage, file)
     for (const file of files(join(root, "gui/core"))) copy(root, stage, `gui/core/${file}`)
     const pkg = JSON.parse(read(join(stage, "package.json")))
+    delete pkg.scripts["sync-sign-in"]
+    for (const name of ["react", "react-dom", "postcss"]) delete pkg.devDependencies[name]
     pkg.name = id
     pkg.description = `${name}: ${role}`
     pkg.repository = `https://github.com/teslashibe/${id}`

@@ -2,6 +2,7 @@ import type { Blueprint, Filter, Item, Lists, Page, Phase, Sample } from "./type
 import type { Palette } from "./tokens"
 import type { settingsView, Setting } from "./settings"
 import { FieldGuide } from "./fieldGuide"
+import type { SignInRenderer } from "./signInWeb"
 import type { CampAccount } from "./grant"
 
 export interface ViewState {
@@ -21,7 +22,7 @@ export interface ViewState {
   review?: { title: string; notice?: string; exact: string; accept: string; cancel: string; decide(value: boolean): void }
 }
 
-export type Action = "open" | "signIn" | "limited" | "paste" | "reopen" | "cancel" | "choose" | "manual" | "tick" |
+export type Action = "open" | "signIn" | "paste" | "reopen" | "cancel" | "choose" | "manual" | "tick" |
   "setup" | "saveList" | "select" | "skip" | "draft" | "send" | "learn" | "receipt" | "dictate" | "reload" | "new" | "withdraw"
 
 export function visible(items: Item[], filter: Filter) {
@@ -40,11 +41,12 @@ const labels = {
 
 export function Surface(ui: UiLibrary, t: Palette, blueprint: Blueprint, state: ViewState,
                         auth: { phase: Phase; message: string; workspace: string; waiting: boolean; removalFailed?: boolean
-                          camp?: CampAccount | null; canDiscover?: boolean; supportsLimited?: boolean; readOnly?: boolean; limited?: boolean },
+                          camp?: CampAccount | null; canDiscover?: boolean; readOnly?: boolean; limited?: boolean },
                         run: (action: Action, id?: string) => void, change: (page: Page, filter: Filter) => void,
-                        settings: typeof settingsView, configure: (key: Setting, field?: string) => void) {
+                        settings: typeof settingsView, configure: (key: Setting, field?: string) => void,
+                        props?: PanelProps, open?: (url: string) => void, web?: SignInRenderer) {
   const { space, type } = t
-  const guide = FieldGuide(ui, t)
+  const guide = FieldGuide(ui, t, props, open, web)
   const live = auth.phase === "ready"
   const busy = state.busy || state.recording
   const { note, title } = guide
@@ -64,30 +66,36 @@ export function Surface(ui: UiLibrary, t: Palette, blueprint: Blueprint, state: 
   }
 
   function gate() {
-    if (auth.removalFailed) return card([
-      title("Saved sign-in still present"), note(auth.message),
-      row(button("cancel", "Retry removal", true), button("manual", "Review locally")),
-    ])
-    if (auth.phase === "waiting") return card([
-      title("Finish sign-in in your browser"), note(auth.message || "Return here after approving access."),
-      row(button("reopen", "Open again", true, !auth.waiting), button("paste", "Paste return address", false, !auth.waiting)),
-      button("cancel", "Cancel"),
-    ])
-    if (auth.phase === "workspace" && auth.canDiscover) return card([
-      title(auth.camp ? "Verify your Camp workspace" : "Verify your workspace"),
-      note(auth.message || "Checking access to the workspace you approved…"),
-      row(auth.message ? button("choose", "Try again", true) : null, button("cancel", "Sign out")),
-    ])
-    if (auth.phase === "workspace") return card([
-      title("Choose your workspace"), note(auth.message || "Copy the Workspace ID from Settings → General in the workspace you just approved."),
-      row(button("choose", "Enter workspace ID", true), button("cancel", "Sign out")),
-    ])
-    if (auth.camp === null) return card([title("Sign in to Camp"), note("Choose your S’more account in Camp to continue."),
-      row(button("signIn", "Open Camp account", true), button("manual", "Review locally"))])
-    return card([title("Sign in to S’more"), note(auth.message || (auth.camp ?
-      "Approve the same workspace you use in Camp." : "Connect a workspace to check for new items.")),
-      row(button("signIn", auth.supportsLimited ? "Full sign-in" : "Sign in", true),
-        auth.supportsLimited ? button("limited", "Read-only sign-in") : null, button("manual", "Review locally"))])
+    const action = (key: Action, text: string, primary = false, disabled = false) =>
+      guide.authButton(key, text, () => run(key), primary, busy || disabled)
+    if (auth.removalFailed) return guide.signInPage({
+      key: "removal",
+      title: "Saved sign-in still present", lede: auth.message || "Remove the saved credentials before continuing.",
+      actions: [action("cancel", "Retry removal", true), action("manual", "Review locally")],
+    })
+    if (auth.phase === "waiting") return guide.signInPage({
+      key: "waiting", step: 2, title: "Finish sign-in in your browser",
+      lede: auth.message || "Approve access to your workspace, then return here",
+      actions: [
+        action("reopen", "Open again", true, !auth.waiting),
+        action("paste", "Paste return address", false, !auth.waiting),
+        action("cancel", "Cancel"),
+      ],
+    })
+    if (auth.phase === "workspace" && auth.canDiscover) return guide.signInPage({
+      key: "workspace", step: 3,
+      title: auth.camp ? "Verify your Camp workspace" : "Verify your workspace",
+      lede: auth.message || "Checking access to the workspace you approved…",
+      workspace: auth.camp?.workspaceId,
+      actions: [auth.message ? action("choose", "Try again", true) : null, action("cancel", "Sign out")],
+    })
+    if (auth.phase === "workspace") return guide.signInPage({
+      key: "workspace", step: 3, title: "Choose your workspace",
+      lede: auth.message || "Copy the Workspace ID from Settings → General in the workspace you just approved",
+      actions: [action("choose", "Enter workspace ID", true), action("cancel", "Sign out")],
+    })
+    return guide.signInStart(blueprint.name, auth.camp === undefined ? undefined : !!auth.camp,
+      auth.message, busy, () => run("signIn"), () => run("manual"))
   }
 
   function queue() {
@@ -147,8 +155,8 @@ export function Surface(ui: UiLibrary, t: Palette, blueprint: Blueprint, state: 
       ])
     }
     const gated = !live && (!state.manual || auth.phase === "waiting" || auth.phase === "workspace")
-    return ui.col({ key: "panel", grow: 1, minH: 0, scrollY: true, w: "full", fill: t.surface, gap: space.m, pad: space.l }, [
-      guide.heading(blueprint.name), note(blueprint.role),
+    return ui.col({ key: "panel", grow: 1, minH: 0, scrollY: !gated, w: "full", fill: t.surface, gap: space.m, pad: gated ? 0 : space.l }, [
+      gated ? null : guide.heading(blueprint.name), gated ? null : note(blueprint.role),
       live && auth.readOnly ? note("Read-only access") : live && auth.limited ? note("Limited access") : null,
       state.message ? ui.col({ fill: t.banner.bg, pad: space.s, radius: t.radius.s, gap: space.s }, [
         ui.text(state.message, { ...type.body, color: t.banner.fg, wrap: true }), button("reload", "Reload"),

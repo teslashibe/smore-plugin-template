@@ -218,7 +218,7 @@ test("the sample keeps just agents:read and cannot use another scope or infer an
     await f.grant.start()
     assert.equal(new URL(f.links[0]).searchParams.get("scope"), "agents:read")
     await f.grant.accept(callback)
-    assert.equal(f.grant.supportsLimited, false)
+    assert.equal(f.grant.readOnly, true)
     assert.equal(f.grant.canDiscover, false)
     await f.grant.discover(workspaceSettings.identify, f.api.tools)
     assert.equal(f.requests.filter(req => req.url === resource).length, 0)
@@ -282,22 +282,23 @@ test("Camp verifies only its own workspace and refuses a restored grant after a 
   assert.deepEqual(f.requests.filter(r => r.url === resource).map(r => r.json.method), ["tools/list"])
 })
 
-test("limited sign-in is explicit, filters optional tools and cannot gain permissions at refresh", async () => {
+test("sign-in always requests every scope and a partial grant cannot gain permissions at refresh", async () => {
   const full = { ...spec, scopes: ["agents:read", "agents:write"], optionalScopes: ["agents:write"],
     toolScopes: { smore_create_agent: ["agents:write"] } }
   const f = fixture(full)
-  assert.equal(f.grant.supportsLimited, true)
   await f.grant.start()
   assert.equal(new URL(f.links[0]).searchParams.get("scope"), "agents:read agents:write")
   await f.grant.accept(callback.replace(`code=${code}`, "error=invalid_scope"))
-  assert.match(f.grant.message, /Read-only sign-in/)
+  assert.match(f.grant.message, /S’more admin/)
+  assert.doesNotMatch(f.grant.message, /Read-only sign-in/)
   assert.equal(f.links.length, 1)
-  await f.grant.start("limited")
-  assert.equal(new URL(f.links[1]).searchParams.get("scope"), "agents:read")
+  await f.grant.start()
+  assert.equal(new URL(f.links[1]).searchParams.get("scope"), "agents:read agents:write")
+  f.options.scope = "agents:read agents:write admin:write"
   await f.grant.accept(callback)
   assert.equal(f.grant.phase, "error")
   assert.equal(f.vault.size, 0)
-  await f.grant.start("limited")
+  await f.grant.start()
   f.options.scope = "agents:read"
   f.options.listed.push("smore_create_agent")
   await f.grant.accept(callback)
