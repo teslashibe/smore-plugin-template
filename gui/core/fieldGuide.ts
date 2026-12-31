@@ -103,7 +103,7 @@ export function FieldGuide(ui: UiLibrary, t: Palette, panel?: Pick<PanelProps, "
     return ui.row({
       key, role: "button", label: text, focusable: true, disabled: !inspect && disabled, w: "full", minH: 36, px: space.l,
       align: "center", justify: "center", radius: radius.m, opacity: disabled ? 0.45 : 1,
-      fill: primary ? t.flame : t.raised, hover: primary ? "#F25E1F" : t.highlight, pressOffset: { x: 0, y: 1 },
+      fill: primary ? t.flame : t.raised, hover: primary ? t.flameHover : t.highlight, pressOffset: { x: 0, y: 1 },
       cursor: inspect ? "crosshair" : disabled ? "not-allowed" : "pointer",
       onHover: hover("Account button", "function nativeButton("),
       onPress: () => { if (inspect) inspect("Account button", "function nativeButton(", "fieldGuide")
@@ -115,7 +115,7 @@ export function FieldGuide(ui: UiLibrary, t: Palette, panel?: Pick<PanelProps, "
       onHover: hover("Account link", "function link("),
       onPress: inspect ? () => inspect("Account link", "function link(", "fieldGuide") : onPress, hover: t.tint }, [
       ui.text(text, { ...type.body, tracking: -0.24, size: small ? t.size.xs : t.size.s, weight: small ? undefined : "medium", color: t.secondary }),
-      small ? null : ui.col({ w: "full", h: 1, mt: -1, fill: t.surface === t.cream ? t.lineStrong : t.border }, []),
+      small ? null : ui.col({ w: "full", h: 1, mt: -1, fill: t.underline }, []),
     ])
   }
   function signInStart(tool: string, camp: boolean | undefined, message: string, disabled: boolean,
@@ -129,7 +129,7 @@ export function FieldGuide(ui: UiLibrary, t: Palette, panel?: Pick<PanelProps, "
       detail: ui.col({ w: "full", gap: space.xs }, [
         ui.text("App requesting access", { ...type.body, weight: "medium", color: t.text }),
         ui.row({ w: "full", minH: 40, radius: radius.m, px: space.m, gap: space.s, align: "center",
-          fill: t.sheet, border: t.surface === t.cream ? "#2F382E80" : t.border, borderWidth: 1 }, [
+          fill: t.sheet, border: t.inputBorder, borderWidth: 1 }, [
           ui.icon("speech-bubble", { size: 16, color: t.secondary }),
           ui.text(tool, { ...type.message, color: t.text, grow: 1, wrap: true }),
         ]),
@@ -158,11 +158,11 @@ export function FieldGuide(ui: UiLibrary, t: Palette, panel?: Pick<PanelProps, "
       ]),
       ui.row({ role: "img", label: where, w: "full", py: 10, gap: space.s }, steps.map((name, index) => ui.col({
         key: `step:${index + 1}`, grow: 1, h: 4, radius: 2, help: `Step ${index + 1}, ${name}`,
-        fill: index < step ? t.text : t.surface === t.cream ? "#2F382E29" : t.border,
+        fill: index < step ? t.text : t.track,
       }, []))),
     ])
     const plate = ui.col({ key: spec.key, w: "full", radius: radius.l, fill: t.active, pad: space.s }, [
-      ui.col({ w: "full", radius: radius.s, border: t.surface === t.cream ? "#2F382E33" : t.border, borderWidth: 1,
+      ui.col({ w: "full", radius: radius.s, border: t.plateBorder, borderWidth: 1,
         pad: inset - space.s }, [
         ui.col({ w: "full", gap: 20, minH: inset === 40 ? 256 : 0 }, [
           ui.col({ w: "full", gap: space.xs }, [

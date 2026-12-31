@@ -44,7 +44,12 @@ test("Camp learnings: no standalone flag, a hidden sidebar row when integrated, 
   scan("gui/core/panel.ts", 'ui.text("Open", { color: Tokens(view.dark).flame })', true)
   expect(() => scan("gui/core/panel.ts", 'ui.text("Open", { color: "#FF6A2B" })', true)).toThrow(/token from/)
   scan("gui/core/tokens.ts", 'export const palette = { flame: "#FF6A2B" }', true)
-  scan("gui/core/fieldGuide.ts", 'ui.frame({ border: "#2F382E80" }, [])', true)
+  scan("gui/core/signInApp.ts", 'export const css = ".btn-go:hover{background:#F25E1F}"', true)
+  for (const name of ["fieldGuide.ts", "signInWeb.ts"]) {
+    expect(() => scan(`gui/core/${name}`, 'ui.frame({ border: "#2F382E80" }, [])', true)).toThrow(/token from/)
+    expect(() => scan(`gui/core/${name}`, 'service.CreateAsync({ backgroundColor: "#F5F4EE" })', true)).toThrow(/token from/)
+  }
+  scan("gui/core/fieldGuide.ts", 'ui.frame({ border: Tokens(view.dark).inputBorder }, [])', true)
   scan("gui/blueprint.ts", 'const face = "<svg><rect fill=#DCE4DA /></svg>"', true)
 })
 test("a writer ID is only valid in the model argument of its own draft request", () => {

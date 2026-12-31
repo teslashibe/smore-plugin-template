@@ -1,4 +1,5 @@
 import { css, page, progress, secondary } from "./signInApp"
+import { tokens } from "./tokens"
 
 export type SignInAction = { key: string; text: string; onPress: () => void; primary: boolean; disabled: boolean }
 export type Inspect = (name: string, anchor: string, file: "fieldGuide" | "signInWeb", hover?: boolean) => void
@@ -34,7 +35,7 @@ export const signInDocument = `<!doctype html><html lang="en"><head><meta charse
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>Sign in to S’more</title>
 <style>${css}
 html[data-pick] #root * { cursor: crosshair }
-html[data-pick] :is(a,button,.field,h1,.ob-prog):hover { outline: 2px solid #4B6753; outline-offset: 2px }
+html[data-pick] :is(a,button,.field,h1,.ob-prog):hover { outline: 2px solid ${tokens.moss}; outline-offset: 2px }
 </style></head><body><div id="root">${page}</div>
 <template id="line">${secondary}</template>${progress.map((p, i) => `<template id="step${i + 1}">${p}</template>`).join("")}
 <script>
@@ -177,7 +178,7 @@ export function SignInWeb(ctx: WindowContext, ui: UiLibrary, current: () => bool
     if (at !== generation || !current()) return
     try {
       deadline = task.delay(10, () => { deadline = undefined; fail(at) })
-      const created = await service.CreateAsync({ html: signInDocument, backgroundColor: "#F5F4EE", title: "Sign in to S’more" })
+      const created = await service.CreateAsync({ html: signInDocument, backgroundColor: tokens.cream, title: "Sign in to S’more" })
       if (at !== generation || !current()) return service.Close(created)
       id = created
       let checking = false
@@ -236,7 +237,7 @@ export function SignInWeb(ctx: WindowContext, ui: UiLibrary, current: () => bool
     spec = next
     const at = generation
     if (ready) task.defer(() => update(at))
-    return ui.col({ w: "full", grow: 1, minH: 0, fill: "#F5F4EE" }, [
+    return ui.col({ w: "full", grow: 1, minH: 0, fill: tokens.cream }, [
       id ? ui.embed({ key: "smoreSignIn", embed: id, label: next.title, w: "full", grow: 1, minH: 0, opacity: ready ? 1 : 0 }) : null,
     ])
   }
