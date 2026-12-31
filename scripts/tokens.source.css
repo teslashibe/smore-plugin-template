@@ -1,0 +1,21 @@
+/* Field guide tokens, by the board's names and values (docs/design/r1/assets/fg-app.css, the .fg block).
+   Plain custom properties only: smore-docs' `npm run tokens` copies this file as it is. */
+:root {
+  --cream: #F5F4EE; --paper: #FBFAF6; --white: #FFFFFF; --ink: #2F382E; --pine: #2C3C31; --moss: #4B6753;
+  --sage: #A3C7AC; --leaf: #B9D39A; --mint: #A6DDB0; --mist: #DCE4DA; --graham: #D29A62; --chocolate: #8B5632;
+  --gold: #F2CB5E; --flame: #FF6A2B; --flame-ink: #1E2A22;
+  --muted: #4B6753; --faint: #66776A;
+  --line: rgba(47,56,46,.12); --line-2: rgba(47,56,46,.24); --line-3: rgba(47,56,46,.5);
+  --tint: rgba(47,56,46,.06); --hover: rgba(47,56,46,.04); --sel: #EAEEE7;
+  --good-bg: #CFEBD4; --good-fg: #22402C; --wait-bg: #F6E6B0; --wait-fg: #57400C; --warn-bg: #F3DCC8; --warn-fg: #74401F;
+  --bad-bg: #F7DDD6; --bad-fg: #9B2C1D;
+  --display: "Funnel Display", "Geist", system-ui, sans-serif;
+  --body: "Geist", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  --t-xs: 12px; --t-s: 13px; --t-m: 14px; --t-l: 16px;
+  --r-1: 4px; --r-2: 6px; --r-3: 10px; --r-4: 14px;
+  --ctl: 36px; --ctl-s: 32px;
+  --fast: 110ms; --slow: 240ms; --ease: cubic-bezier(.2, 0, .38, .9);
+}
+
+@media (pointer: coarse) { :root { --ctl: 44px; --ctl-s: 40px; } }

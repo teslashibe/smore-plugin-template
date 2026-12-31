@@ -34,7 +34,7 @@ The destination must be a new folder. The generator updates the package, manifes
 
 ## Shared design and sign-in
 
-`gui/core/tokens.ts` defines the Field Guide palette, type sizes and spacing. Use `FieldGuide(ui, Tokens(view.dark))` from `gui/core/fieldGuide.ts` for headings, cards, counted tabs, avatars and search. Desktop supplies the fonts and native controls. Use the panel’s measured width to choose a layout. The split view starts at 704 points and reserves 272 points for the list.
+`gui/core/tokens.ts` defines the Field Guide palette, type sizes and spacing. It is generated from the pinned token snapshot in `scripts/tokens.source.css`, so change the source and run `bun run sync-tokens` rather than editing the file by hand. Every colour in the snapshot appears under its CSS name, such as `line2`, `sel` or `waitBg`, and the names channel plugins already read (`lineStrong`, `selected` and the `good`, `wait`, `warn` and `bad` pairs) keep their values, so `sync-shared` never renames a colour under a channel. Use `FieldGuide(ui, Tokens(view.dark))` from `gui/core/fieldGuide.ts` for headings, cards, counted tabs, avatars and search. Desktop supplies the fonts and native controls. Use the panel’s measured width to choose a layout. The split view starts at 704 points and reserves 272 points for the list.
 
 For a channel with its own runtime, run `bun run sync-shared -- --target ../smore-linkedin --check` from this template. It compares `tokens.ts`, `fieldGuide.ts`, `grant.ts`, `transport.ts`, `signInWeb.ts`, `signInApp.ts`, the font and Tailwind licenses and `gui/icons/smore-flame.svg`. Omit `--check` to copy the shared files. Review the diff and verify both checkouts. Use `sync-core` only for generated channels that use the entire template runtime.
 
@@ -46,6 +46,20 @@ To refresh the page, set `SMORE_APP` to a local app checkout (the default is `..
 
 If your channel has a read tool that returns the approved workspace, set `workspaceDiscovery` in its blueprint. Supply the `tool`, required `scope`, any `arguments` and an `identify(result, base)` function. Validate the response and any URL against the expected origin and channel before returning a workspace UUID. The shared grant checks the workspace with `tools/list` before saving it. A channel that already has `admin:read` and permits `smore_get_workspace_settings` can use the built-in settings lookup.
 
+## Design references
+
+Every channel plugin draws from one set of references. `smore-linkedin/core/fieldGuide.ts` is the component reference implementation: headings, cards, counted tabs, avatars and search all come from it, so build a new panel from those pieces rather than inventing new ones. The token reference is `smore-agents/frontend/theme/tokens.css`, with the component measurements in `theme/fieldguide.css` beside it. The template keeps a pinned copy of the token file at `scripts/tokens.source.css` and generates `gui/core/tokens.ts` from it, so a channel never carries its own idea of a colour or a size.
+
+These are the measurements a channel plugin must match:
+
+- Display headings are 30px on a 36px line (`type.heading`) and section headings are 20px on a 24px line (`type.subhead`). Names are 16px on a 24px line.
+- Body text is 14px on a 20px line (`type.body`). Rows and messages share that size. Captions are 12px on a 16px line, and the small step is 13px for compact tabs and footnotes.
+- Corner radii are 4, 6, 10 and 14 points, from `radius.xs` to `radius.l`. Cards and the search field use 14, buttons and inline boxes use 10, and count badges use 4.
+- The panel is 460 points wide. The split view is 864 points wide and starts at 704, with 272 points reserved for the list and 264 for the search field.
+- The primary button fills with flame and uses flame-ink text (`button.accent: "primary"`). Secondary buttons are outlined on the paper colour (`button.normal: "outline"`). Both use the small size, a 36 point minimum height, a one point press offset and the shared easing.
+
+Three checks fail when a channel drifts from these references. `bun run sync-tokens -- --check` regenerates `gui/core/tokens.ts` from the token source and fails on any value that differs, naming the lines that changed. With `SMORE_APP` set, or a `../smore-agents` checkout beside this one, it reads the live `theme/tokens.css`; otherwise it reads the pinned snapshot, so it works the same in a multi-repo checkout and in CI. `bun run check-rules` fails on a colour literal anywhere in `gui/` except `tokens.ts` and `signInApp.ts`, and `bun run verify` runs the typecheck, the rules check, the manifest check and the tests together. To move to a newer token snapshot, update `scripts/tokens.source.css`, run `bun run sync-tokens` and review the diff before committing.
+
 ## Lessons from Camp staging (31 December 2026)
 
 These rules come from a day of fixing the LinkedIn panel inside S’more Camp. The shared files in this template already follow them. Keep them when a channel keeps its own runtime.
@@ -55,7 +69,7 @@ These rules come from a day of fixing the LinkedIn panel inside S’more Camp. T
 - **Return the account as it came.** `account()` in `runtime.ts` returns the channel’s account object unchanged, so its transport functions survive. Copying only `profile` and `workspaceId` drops them. When Camp says the sign-in is shared and the account has no transport functions, treat the channel as signed out instead of starting a browser approval.
 - **Hide the duplicate sidebar row.** When Camp provides the teammate, the `sidebar.section` slot returns `null`. Without that guard the sidebar shows a second row above the Camp leader. The rules check fails on a `sidebar.section` slot without it.
 - **Hold the unread count for 15 seconds.** When the chat link rebuilds, the count stays visible for `rebindGrace` seconds instead of dropping to zero and coming back.
-- **Keep colours in `tokens.ts`.** The rules check fails on a colour literal outside `tokens.ts`, `fieldGuide.ts`, `signInApp.ts` and `signInWeb.ts`.
+- **Keep colours in `tokens.ts`.** The rules check fails on a colour literal outside `tokens.ts` and `signInApp.ts`, so `fieldGuide.ts` and `signInWeb.ts` read borders, backgrounds and hover shades from the palette.
 - **Relay entries are replaced, never trusted.** Camp owns the relay registration on the local server. The server can report a dead relay as “connected”, so Camp replaces a leftover `smore` entry before it registers a live one and waits longer between failed attempts. A channel that adds its own relay registration should do the same: a status of “connected” does not prove the address answers.
 - **A busy secret store is not a sign-out.** Camp reports a busy or locked secret store as unavailable, so the panel waits instead of clearing its session.
 - **Test with Codex Computer Use on the staging build.** Use the Codex CLI bundled with the ChatGPT app (`/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex`) with `-c 'mcp_servers={}'`. The Homebrew `codex` hangs Computer Use for 300 seconds when `~/.codex/config.toml` lists many MCP servers.
@@ -78,6 +92,6 @@ If a lookup returns `charge_pending`, the sidebar switches to manual checks and 
 
 ## Verification
 
-`bun run verify` runs strict typechecking, the TypeScript scanner, manifest schema validation and fixture tests. It checks comment trivia, agent instructions, prohibited directories and vendor wording. The tests use fake services, temporary workspaces and a loopback callback. They require no account or live send.
+`bun run verify` runs strict typechecking, the TypeScript scanner, manifest schema validation and fixture tests. It checks comment trivia, agent instructions, prohibited directories and vendor wording. The tests also run `bun run sync-tokens -- --check` against the pinned token snapshot and prove that a changed colour or size in the source CSS fails the check. The tests use fake services, temporary workspaces and a loopback callback. They require no account or live send.
 
 Do not add or retain code comments.
